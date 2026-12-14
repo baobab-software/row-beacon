@@ -1,41 +1,158 @@
+<div align="center">
+
 # RowBeacon
 
-RowBeacon is a desktop SQL client in development. It’s designed for developers who need to connect to a database, find the right tables, and inspect data without switching between tools.
+**Your SQL workspace, simplified.**
 
-## How it’s designed to work
+A local-first desktop SQL client for connecting to databases, exploring data, and writing SQL with confidence.
 
-1. **Connect.** Choose a database engine and test the connection from the desktop app.
-2. **Explore.** Browse schemas, tables, views, and relationships. Preview rows to see what a table contains.
-3. **Query.** Write or review SQL in the editor, run it when you’re ready, and inspect the results in a grid.
+Windows · macOS · Linux (target platforms)
 
-The interface runs inside a Tauri webview. A local Rust backend handles database connections and queries, so the app doesn’t need a separate API server.
+[Releases](https://github.com/baobab-software/row-beacon/releases) · [Report a bug](https://github.com/baobab-software/row-beacon/issues) · [Request a feature](https://github.com/baobab-software/row-beacon/issues/new)
 
-## What works today
+</div>
 
-The project is a Tauri starter app with a React and TypeScript webview and a Rust backend. Database connections, schema browsing, query execution, conversion, and AI assistance are not implemented yet.
+> **Development status:** RowBeacon is in early development. The default branch currently contains the Tauri application foundation. Database functionality and downloadable desktop releases are not yet established.
 
-## Planned database support
+## What is RowBeacon?
 
-MySQL, MariaDB, PostgreSQL, SQLite, and Microsoft SQL Server. None are connected in the starter app yet. MongoDB is out of scope.
+RowBeacon is a desktop SQL client being built by Baobab Software for developers who want a straightforward workspace for database exploration and query execution.
 
-## Roadmap
+The application uses React and TypeScript in a Tauri webview, with a local Rust backend intended to manage database operations directly. No separate API server is required by this architecture.
 
-1. **Connect to databases.** Build the connection flow and add adapters for the planned SQL engines in stages. Save connection profiles and store credentials in the operating system’s credential store.
-2. **Browse databases.** Explore schemas, tables, views, columns, and relationships. Preview rows without loading an entire table.
-3. **Query data.** Write and run SQL in an editor and inspect the results in a grid. Start with a read-only database role, query timeouts, and bounded results.
-4. **Add Assist.** Ask a question in plain English and get proposed SQL with an explanation of the tables and joins it uses. Review it in the editor before running it. The agent won’t execute queries itself.
-5. **Add database conversion.** For explicitly supported source and destination pairs, preview schema and type mappings, flag unsupported objects, and validate the copied data before switching over. Keep the source unchanged. Cross-engine conversion is planned, not a one-click feature.
+## Database support
 
-## Project layout
+The following relational database engines are on our roadmap.
 
-- `src/`: React and TypeScript interface, rendered in the Tauri webview.
-- `src-tauri/`: Rust backend and desktop configuration. The UI calls Rust through Tauri commands; no separate API server is needed.
+| Database | Status |
+| --- | --- |
+| [PostgreSQL](https://www.postgresql.org/) | Planned |
+| [MySQL](https://www.mysql.com/) | Planned |
+| [MariaDB](https://mariadb.org/) | Planned |
+| [SQLite](https://sqlite.org/) | Planned |
+| [Microsoft SQL Server](https://www.microsoft.com/en-us/sql-server) | Planned |
 
-## Run the starter locally
+MongoDB and other non-relational engines are outside the current scope.
 
-Install Node.js, Rust, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your operating system, then run:
+## Features
 
-```sh
+Our planned workspace brings together:
+
+- **Connections:** Save database profiles, test connectivity, and organize environments.
+- **SQL Editor:** Write and review SQL in tabs, with syntax highlighting and structured results.
+- **Data Explorer:** Browse schemas, tables, views, columns, and relationships.
+- **Table previews:** Inspect, filter, sort, and paginate records.
+- **Saved queries and history:** Revisit useful SQL and previous executions.
+- **Appearance and preferences:** Customize the local desktop workspace.
+- **RowBeacon Assist:** Generate proposed SQL from natural-language questions, with explanations and explicit user review before execution.
+- **Database conversion:** Assess supported cross-engine mappings, preview compatibility issues, and validate copied data without modifying the source.
+
+These are product goals, not claims of features currently available on the default branch.
+
+## Our approach to UX
+
+A database client should help developers understand and work with data without getting in their way.
+
+RowBeacon is designed around three principles:
+
+- **Clarity:** Keep everyday database tasks easy to discover and avoid unnecessary interface complexity.
+- **Responsiveness:** Favor a compact desktop interface, bounded query results, and efficient data browsing.
+- **Control:** Keep users in charge of query execution, credentials, and data transfers.
+
+The planned visual language uses a restrained dark palette, the Signal brand mark, and a consistent desktop workspace.
+
+## Privacy and security
+
+RowBeacon is designed as a local-first application. Planned safeguards include operating-system credential storage, read-only workflows by default, TLS verification, bounded results, and query timeouts.
+
+AI assistance will propose SQL for review rather than execute it autonomously. Database conversion will be limited to verified source and destination pairs.
+
+These safeguards must be implemented and tested before relying on RowBeacon with sensitive or production data.
+
+## Download
+
+Desktop packages are intended for Windows, macOS, and Linux.
+
+Follow the [GitHub releases page](https://github.com/baobab-software/row-beacon/releases) for published builds. In the meantime, developers can run the project from source.
+
+## Getting started
+
+### Prerequisites
+
+- Node.js and npm
+- Rust and Cargo
+- Platform-specific [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)
+
+### Run locally
+
+```bash
+git clone https://github.com/baobab-software/row-beacon.git
+cd row-beacon
 npm install
 npm run tauri dev
 ```
+
+### Build
+
+```bash
+npm run tauri build
+```
+
+### Development checks
+
+```bash
+npm run build
+cargo check --manifest-path src-tauri/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+## Project structure
+
+| Path | Responsibility |
+| --- | --- |
+| `src/` | React and TypeScript interface |
+| `src-tauri/src/` | Rust application backend |
+| `src-tauri/capabilities/` | Tauri permission configuration |
+| `src-tauri/tauri.conf.json` | Desktop application and packaging configuration |
+| `public/` | Static frontend assets |
+
+## Roadmap
+
+- [ ] Establish the desktop workspace and shared UI
+- [ ] Implement connection management and secure credential storage
+- [ ] Deliver the first complete database adapter
+- [ ] Implement schema exploration and paginated table previews
+- [ ] Implement SQL execution and query results
+- [ ] Add remaining planned database engines
+- [ ] Add RowBeacon Assist
+- [ ] Add validated cross-engine database conversion
+- [ ] Verify desktop packaging and publish releases
+
+## Contributing
+
+Feedback, bug reports, and feature suggestions are welcome.
+
+To propose a code change:
+
+1. Fork this repository.
+2. Create a feature branch.
+3. Implement and test your changes.
+4. Open a pull request explaining the change and its verification steps.
+
+Include screenshots for interface changes. Use isolated test databases and never commit real credentials or production data.
+
+## Documentation and support
+
+Use [GitHub Issues](https://github.com/baobab-software/row-beacon/issues) for bug reports, feature requests, and development discussions.
+
+More detailed user and developer documentation will be added as the application matures.
+
+## License
+
+A project license has not yet been established in the default branch. Public repository access does not itself grant permission to redistribute or reuse the code.
+
+## Acknowledgements
+
+Built by [Baobab Software](https://github.com/baobab-software).
+
+RowBeacon is built on the Tauri, Rust, React, TypeScript, and Vite ecosystems.
