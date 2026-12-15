@@ -1,6 +1,6 @@
 <div align="center">
 
-# RowBeacon
+<img width="485" height="120" alt="rowbeacon-dark" src="https://github.com/user-attachments/assets/dc777bdd-89ea-4ade-8d04-44e3ded4816e" />
 
 **Your SQL workspace, simplified.**
 
