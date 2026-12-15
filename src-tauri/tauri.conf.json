@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "row-beacon",
+  "productName": "RowBeacon",
   "version": "0.1.0",
   "identifier": "com.baobab-software.row-beacon",
   "build": {
@@ -12,9 +12,19 @@
   "app": {
     "windows": [
       {
-        "title": "row-beacon",
-        "width": 800,
-        "height": 600
+        "title": "RowBeacon",
+        "width": 1120,
+        "height": 700,
+        "minWidth": 400,
+        "minHeight": 320,
+        "decorations": false,
+        "resizable": true,
+        "minimizable": true,
+        "maximizable": true,
+        "closable": true,
+        "center": true,
+        "theme": "Dark",
+        "backgroundColor": "#0D1117"
       }
     ],
     "security": {

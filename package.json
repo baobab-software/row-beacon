@@ -7,20 +7,45 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "dev:desktop": "npm run tauri dev",
+    "dev:mobile": "npm run tauri android dev",
+    "prepare": "node .husky/install.mjs",
+    "lint": "eslint src vite.config.ts eslint.config.mjs .husky/install.mjs --max-warnings 0",
+    "format": "prettier --write src index.html vite.config.ts tsconfig.json tsconfig.node.json package.json eslint.config.mjs .prettierrc.json .husky/install.mjs",
+    "format:check": "prettier --check src index.html vite.config.ts tsconfig.json tsconfig.node.json package.json eslint.config.mjs .prettierrc.json .husky/install.mjs"
   },
   "dependencies": {
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-sql": "^6.10.0",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "@fontsource/inter": "^5.3.2",
+    "@lezer/common": "^1.5.7",
+    "@lezer/highlight": "^1.2.5",
     "@tauri-apps/api": "^2",
-    "@tauri-apps/plugin-opener": "^2"
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-opener": "^2",
+    "devicon": "^2.18.0",
+    "lucide-react": "^1.75.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@tailwindcss/vite": "^4.3.3",
+    "@tauri-apps/cli": "^2",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^6.0.2",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "husky": "^9.1.7",
+    "prettier": "^3.10.3",
+    "tailwindcss": "^4.3.3",
     "typescript": "~6.0.3",
-    "vite": "^8.0.16",
-    "@tauri-apps/cli": "^2"
+    "typescript-eslint": "^8.76.0",
+    "vite": "^8.0.16"
   }
 }

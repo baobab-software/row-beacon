@@ -1,0 +1,43 @@
+name: Release RowBeacon for Linux
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libssl-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev patchelf
+
+      - name: Build the Debian installer
+        run: |
+          npm ci
+          npm run tauri build -- --bundles deb
+
+      - name: Publish preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            src-tauri/target/release/bundle/deb/*.deb \
+            --verify-tag --prerelease \
+            --title "RowBeacon $GITHUB_REF_NAME" \
+            --notes "Linux x86_64 UI preview. Database connections are not available yet."

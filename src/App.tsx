@@ -1,50 +1,49 @@
-import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
-import "./App.css";
+import { useEffect, useState } from "react";
+import { ApplicationHeader } from "./components/layout/ApplicationHeader";
+import { SplashScreen } from "./features/startup/SplashScreen";
+import { useAppInitialization } from "./features/startup/useAppInitialization";
+import { useWorkspaceTheme } from "./features/workspace/useWorkspaceTheme";
+import { WorkspacePage } from "./features/workspace/WorkspacePage";
 
 function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+  const { initialization, retry } = useAppInitialization();
+  const { theme, themePreference, setTheme, toggleTheme } = useWorkspaceTheme();
+  const [sidebarOverride, setSidebarOverride] = useState<boolean>();
+  const [wideViewport, setWideViewport] = useState(
+    () => window.matchMedia("(min-width: 1024px)").matches,
+  );
+  const sidebarCollapsed = sidebarOverride ?? !wideViewport;
+  const ready = initialization.status === "ready";
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
-  }
+  useEffect(() => {
+    const mediaQuery = window.matchMedia("(min-width: 1024px)");
+    const updateViewport = () => setWideViewport(mediaQuery.matches);
+    mediaQuery.addEventListener("change", updateViewport);
+    return () => mediaQuery.removeEventListener("change", updateViewport);
+  }, []);
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
-
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
+    <div
+      data-workspace-theme={theme}
+      className={`flex h-dvh flex-col overflow-hidden bg-workspace-background text-workspace-text ${theme === "dark" ? "scheme-dark" : "scheme-light"}`}
+    >
+      {!ready && <ApplicationHeader theme={theme} />}
+      <div className="min-h-0 flex-1">
+        {ready ? (
+          <WorkspacePage
+            initial={initialization.data}
+            theme={theme}
+            themePreference={themePreference}
+            onThemeChange={setTheme}
+            onToggleTheme={toggleTheme}
+            sidebarCollapsed={sidebarCollapsed}
+            onToggleSidebar={() => setSidebarOverride(!sidebarCollapsed)}
+          />
+        ) : (
+          <SplashScreen initialization={initialization} onRetry={retry} />
+        )}
       </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-    </main>
+    </div>
   );
 }
 

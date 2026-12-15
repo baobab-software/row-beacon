@@ -1,0 +1,226 @@
+import { lazy, Suspense, useCallback, useRef, useState } from "react";
+import { AppShell } from "../../components/layout/AppShell";
+import { secondaryButton } from "../../components/ui/WorkspaceButtons";
+import { Feedback } from "../../components/ui/WorkspaceControls";
+import { ConnectionWizard } from "../connections/ConnectionWizard";
+import { DatabaseContext, type WizardRequest } from "../database/context";
+import { databaseService, operationMessage } from "../database/service";
+import type { ConnectionProfile, WorkspaceData } from "../database/types";
+import { OverviewPage } from "../overview/OverviewPage";
+import type { QueryDraft } from "../settings/QueryTables";
+import { useSettingsPreferences } from "../settings/useSettingsPreferences";
+import { getSettingsSection } from "../settings/settingsModel";
+import {
+  useWorkspaceHash,
+  useWorkspaceRoute,
+  workspaceHref,
+} from "./navigation";
+import type {
+  WorkspaceTheme,
+  WorkspaceThemePreference,
+} from "./useWorkspaceTheme";
+import { toWorkspaceState } from "./workspaceState";
+
+const ConnectionsPage = lazy(() => import("../connections/ConnectionsPage"));
+const SqlEditorPage = lazy(() => import("../sql-editor/SqlEditorPage"));
+const DataExplorerPage = lazy(
+  () => import("../data-explorer/DataExplorerPage"),
+);
+const SettingsPage = lazy(() => import("../settings/SettingsPage"));
+const HistoryTable = lazy(() =>
+  import("../settings/QueryTables").then(({ HistoryTable }) => ({
+    default: HistoryTable,
+  })),
+);
+const QueryLibrary = lazy(() =>
+  import("../settings/QueryTables").then(({ QueryLibrary }) => ({
+    default: QueryLibrary,
+  })),
+);
+
+interface WorkspacePageProps {
+  initial: WorkspaceData;
+  theme: WorkspaceTheme;
+  themePreference: WorkspaceThemePreference;
+  onThemeChange: (theme: WorkspaceThemePreference) => void;
+  onToggleTheme: () => void;
+  sidebarCollapsed: boolean;
+  onToggleSidebar: () => void;
+}
+
+export function WorkspacePage({
+  initial,
+  theme,
+  themePreference,
+  onThemeChange,
+  onToggleTheme,
+  sidebarCollapsed,
+  onToggleSidebar,
+}: WorkspacePageProps) {
+  const route = useWorkspaceRoute();
+  const hash = useWorkspaceHash();
+  const settings =
+    route.path === "/settings" ? getSettingsSection(hash) : undefined;
+  const [data, setData] = useState(initial);
+  const [drafts, setDrafts] = useState<QueryDraft[]>([]);
+  const preferences = useSettingsPreferences();
+  const [activeId, selectConnection] = useState("");
+  const [wizard, showWizard] = useState<WizardRequest>();
+  const [notice, setNotice] = useState<string>();
+  const showEditor = route.path === "/sql-editor";
+  const [editorMounted, setEditorMounted] = useState(showEditor);
+  if (showEditor && !editorMounted) setEditorMounted(true);
+  const workspace = toWorkspaceState(data);
+  const refreshRevision = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const revision = ++refreshRevision.current;
+    try {
+      const snapshot = await databaseService.load();
+      if (revision === refreshRevision.current) setData(snapshot);
+    } catch (failure) {
+      if (revision === refreshRevision.current)
+        setNotice(
+          operationMessage(failure, "Could not refresh the local workspace."),
+        );
+    }
+  }, []);
+
+  async function openConnection(
+    id: string,
+    page: "/sql-editor" | "/data-explorer" = "/sql-editor",
+  ) {
+    await databaseService.open(id);
+    selectConnection(id);
+    window.location.hash = workspaceHref(page);
+    await refresh();
+  }
+
+  async function onSaved(profile: ConnectionProfile, connect: boolean) {
+    refreshRevision.current++;
+    setData((current) => ({
+      ...current,
+      connections: [
+        ...current.connections.filter(({ id }) => id !== profile.id),
+        profile,
+      ],
+    }));
+    showWizard(undefined);
+    setNotice(undefined);
+    if (connect) {
+      window.location.hash = workspaceHref("/connections");
+      try {
+        await openConnection(profile.id);
+      } catch (failure) {
+        setNotice(
+          `Connection saved. ${operationMessage(failure, "Could not open it.")}`,
+        );
+      }
+    } else {
+      window.location.hash = workspaceHref("/connections");
+    }
+    await refresh();
+  }
+
+  return (
+    <DatabaseContext.Provider
+      value={{
+        profiles: data.connections,
+        activeId,
+        selectConnection,
+        showWizard,
+        refresh,
+        openConnection,
+      }}
+    >
+      <AppShell
+        route={route}
+        workspace={workspace}
+        theme={theme}
+        onToggleTheme={onToggleTheme}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={onToggleSidebar}
+        notice={notice}
+        contentKey={settings?.id}
+        overlay={
+          wizard && (
+            <ConnectionWizard
+              request={wizard}
+              close={() => showWizard(undefined)}
+              onSaved={onSaved}
+            />
+          )
+        }
+      >
+        {notice && (
+          <div className="mb-3">
+            <Feedback message={notice} error />
+          </div>
+        )}
+        <Suspense
+          fallback={
+            <p role="status" className="p-3 text-workspace-secondary">
+              Opening {route.label}…
+            </p>
+          }
+        >
+          {route.path === "/" && <OverviewPage workspace={workspace} />}
+          {route.path === "/connections" && <ConnectionsPage />}
+          {editorMounted && (
+            <div hidden={!showEditor}>
+              <SqlEditorPage visible={showEditor} />
+            </div>
+          )}
+          {route.path === "/data-explorer" && <DataExplorerPage />}
+          {route.path === "/query-history" && (
+            <div className="grid gap-3">
+              <h1 className="text-[26px] font-semibold tracking-[-0.04em]">
+                Query History
+              </h1>
+              <HistoryTable history={data.queryHistory} />
+            </div>
+          )}
+          {route.path === "/saved-queries" && (
+            <div className="grid gap-3">
+              <h1 className="text-[26px] font-semibold tracking-[-0.04em]">
+                Saved Queries
+              </h1>
+              <QueryLibrary
+                drafts={drafts}
+                onChange={setDrafts}
+                tagsEnabled={preferences.get("query-tags", true)}
+                descriptionsEnabled={preferences.get(
+                  "query-descriptions",
+                  true,
+                )}
+              />
+            </div>
+          )}
+          {route.path === "/import-export" && (
+            <>
+              <h1 className="text-[26px] font-semibold">Import / Export</h1>
+              <button
+                type="button"
+                onClick={() => showWizard({ mode: "import" })}
+                className={`mt-4 ${secondaryButton}`}
+              >
+                Import from URL
+              </button>
+            </>
+          )}
+          {settings && (
+            <SettingsPage
+              section={settings}
+              preferences={preferences}
+              history={data.queryHistory}
+              drafts={drafts}
+              setDrafts={setDrafts}
+              themePreference={themePreference}
+              onThemeChange={onThemeChange}
+            />
+          )}
+        </Suspense>
+      </AppShell>
+    </DatabaseContext.Provider>
+  );
+}
