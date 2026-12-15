@@ -37,6 +37,7 @@ import { ResultTable } from "../database/ResultTable";
 import { databaseService, operationMessage } from "../database/service";
 import type { DatabaseObject, QueryOutput } from "../database/types";
 import { useCatalog } from "../database/useCatalog";
+import { closeTableTab, openTableTab, tableTabKey } from "./dataExplorerTabs";
 import {
   OBJECTS_PANEL_DEFAULT_WIDTH,
   OBJECTS_PANEL_MAX_WIDTH,
@@ -46,8 +47,6 @@ import {
   storeObjectsPanelWidth,
 } from "./objectPanelLayout";
 
-const objectKey = (object: DatabaseObject) =>
-  JSON.stringify([object.schema, object.name]);
 const collator = new Intl.Collator(undefined, {
   numeric: true,
   sensitivity: "base",
@@ -268,14 +267,15 @@ function Preview({
 export default function DataExplorerPage() {
   const { profiles, refresh } = useDatabaseWorkspace();
   const catalog = useCatalog();
-  const [scope, setScope] = useState({ key: "", schema: "", table: "" });
+  const [schema, setSchema] = useState("");
+  const [tabs, setTabs] = useState<DatabaseObject[]>([]);
+  const [tabsScope, setTabsScope] = useState("");
+  const [activeKey, setActiveKey] = useState("");
   const [search, setSearch] = useState("");
-  const [preview, setPreview] = useState<{
-    key: string;
-    result?: QueryOutput;
-    error?: string;
-  }>();
-  const [version, setVersion] = useState(0);
+  const [previews, setPreviews] = useState<
+    Record<string, { key: string; result?: QueryOutput; error?: string }>
+  >({});
+  const [versions, setVersions] = useState<Record<string, number>>({});
   const connectionInput = useRef<HTMLSelectElement>(null);
   const objectSearch = useRef<HTMLInputElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -295,59 +295,104 @@ export default function DataExplorerPage() {
   }, [objectsWidth]);
   const connection = catalog.profile;
   const scopeKey = JSON.stringify([connection?.id, catalog.database]);
-  const schema = scope.key === scopeKey ? scope.schema : "";
-  const selected =
-    scope.key === scopeKey
-      ? catalog.objects.find((item) => objectKey(item) === scope.table)
-      : undefined;
-  const selectedSchema = selected?.schema ?? "";
-  const selectedTable = selected?.name ?? "";
-  const previewKey = JSON.stringify([
-    scopeKey,
-    selectedSchema,
-    selectedTable,
-    version,
-  ]);
+  const openTabs = tabsScope === scopeKey ? tabs : [];
+  const activeTab = openTabs.find((tab) => tableTabKey(tab) === activeKey);
+  const activeTabKey = activeTab ? tableTabKey(activeTab) : "";
+  const activeSchema = activeTab?.schema ?? "";
+  const activeTable = activeTab?.name ?? "";
+  const activeVersion = versions[activeTabKey] ?? 0;
+  const activePreviewKey = activeTab
+    ? JSON.stringify([scopeKey, activeSchema, activeTable, activeVersion])
+    : "";
   const connectionId = connection?.id;
   const database = catalog.database;
   const sqlite = connection?.config.engine === "sqlite";
 
   useEffect(() => {
-    if (!connectionId || !selectedSchema || !selectedTable) return;
+    setTabs([]);
+    setTabsScope(scopeKey);
+    setActiveKey("");
+    setPreviews({});
+    setVersions({});
+    setSchema("");
+  }, [scopeKey]);
+
+  useEffect(() => {
+    if (!connectionId || !activeTabKey || !activeSchema || !activeTable) return;
+    if (previews[activeTabKey]?.key === activePreviewKey) return;
     let live = true;
     void databaseService
       .preview(connectionId, sqlite ? undefined : database, {
-        schema: selectedSchema,
-        name: selectedTable,
+        schema: activeSchema,
+        name: activeTable,
         kind: "",
       })
       .then(
         (result) => {
           if (live) {
-            setPreview({ key: previewKey, result });
+            setPreviews((current) => ({
+              ...current,
+              [activeTabKey]: { key: activePreviewKey, result },
+            }));
             void refresh();
           }
         },
         (error) => {
           if (live)
-            setPreview({
-              key: previewKey,
-              error: operationMessage(error, "Could not preview this table."),
-            });
+            setPreviews((current) => ({
+              ...current,
+              [activeTabKey]: {
+                key: activePreviewKey,
+                error: operationMessage(error, "Could not preview this table."),
+              },
+            }));
         },
       );
     return () => {
       live = false;
     };
   }, [
-    previewKey,
+    activePreviewKey,
+    activeTabKey,
     connectionId,
     database,
-    selectedSchema,
-    selectedTable,
+    activeSchema,
+    activeTable,
     sqlite,
     refresh,
+    previews,
   ]);
+
+  function openTab(object: DatabaseObject) {
+    const next = openTableTab(openTabs, object);
+    setTabsScope(scopeKey);
+    setTabs(next.tabs);
+    setActiveKey(next.activeKey);
+  }
+
+  function closeTab(key: string) {
+    const next = closeTableTab(openTabs, activeTabKey, key);
+    setTabsScope(scopeKey);
+    setTabs(next.tabs);
+    setActiveKey(next.activeKey);
+    setPreviews((current) => {
+      const updated = { ...current };
+      delete updated[key];
+      return updated;
+    });
+    setVersions((current) => {
+      const updated = { ...current };
+      delete updated[key];
+      return updated;
+    });
+  }
+
+  function refreshTab(key: string) {
+    setVersions((current) => ({
+      ...current,
+      [key]: (current[key] ?? 0) + 1,
+    }));
+  }
 
   useEffect(() => {
     const searchObjects = (event: KeyboardEvent) => {
@@ -415,7 +460,6 @@ export default function DataExplorerPage() {
 
   const groups = catalog.schemas.filter((name) => !schema || name === schema);
   const found = search.trim().toLowerCase();
-  const match = preview?.key === previewKey ? preview : undefined;
 
   return (
     <section
@@ -426,7 +470,7 @@ export default function DataExplorerPage() {
       <DatabaseSelectors
         catalog={catalog}
         schema={schema}
-        setSchema={(schema) => setScope({ key: scopeKey, schema, table: "" })}
+        setSchema={setSchema}
         labels
         connectionRef={connectionInput}
       />
@@ -516,18 +560,12 @@ export default function DataExplorerPage() {
                     </summary>
                     <ul className="ml-3">
                       {filtered.map((item) => (
-                        <li key={objectKey(item)}>
+                        <li key={tableTabKey(item)}>
                           <button
                             type="button"
                             title={`${item.name} · ${item.kind}`}
-                            aria-pressed={objectKey(item) === scope.table}
-                            onClick={() =>
-                              setScope({
-                                key: scopeKey,
-                                schema,
-                                table: objectKey(item),
-                              })
-                            }
+                            aria-pressed={tableTabKey(item) === activeTabKey}
+                            onClick={() => openTab(item)}
                             className={`flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-workspace-elevated aria-pressed:bg-workspace-emerald/12 aria-pressed:text-workspace-emerald ${controlFocus}`}
                           >
                             <Table2 size={14} className="shrink-0" />
@@ -572,23 +610,63 @@ export default function DataExplorerPage() {
         <div
           className={`flex min-h-0 min-w-0 flex-1 flex-col ${workspacePanel}`}
         >
-          <div className="flex items-center gap-2 border-b border-workspace-border px-3">
-            <span className="flex min-w-0 items-center gap-2 border-b-2 border-workspace-emerald px-1.5 py-2.5 text-xs font-semibold">
-              <Table2 size={16} className="shrink-0 text-workspace-emerald" />
-              <span className="truncate">Table Preview</span>
-            </span>
-            {selected && (
-              <button
-                type="button"
-                aria-label="Close table preview"
-                onClick={() => setScope({ key: scopeKey, schema, table: "" })}
-                className={`rounded p-1 hover:bg-workspace-elevated ${controlFocus}`}
-              >
-                <X size={14} />
-              </button>
+          <div
+            role="tablist"
+            aria-label="Open tables"
+            className="flex items-center gap-1 overflow-x-auto border-b border-workspace-border px-2"
+          >
+            {openTabs.length ? (
+              openTabs.map((tab) => {
+                const key = tableTabKey(tab);
+                const active = key === activeTabKey;
+                return (
+                  <div
+                    key={key}
+                    role="presentation"
+                    className={`-mb-px flex min-w-0 shrink-0 items-center border-b-2 ${
+                      active ? "border-workspace-emerald" : "border-transparent"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      title={`${tab.schema}.${tab.name}`}
+                      onClick={() => setActiveKey(key)}
+                      className={`flex min-w-0 max-w-52 items-center gap-2 py-2.5 pr-1 pl-2 text-xs font-semibold ${
+                        active
+                          ? "text-workspace-text"
+                          : "text-workspace-secondary hover:text-workspace-text"
+                      } ${controlFocus}`}
+                    >
+                      <Table2
+                        size={14}
+                        className={`shrink-0 ${
+                          active ? "text-workspace-emerald" : ""
+                        }`}
+                      />
+                      <span className="truncate">{tab.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Close ${tab.name}`}
+                      title={`Close ${tab.schema}.${tab.name}`}
+                      onClick={() => closeTab(key)}
+                      className={`mr-1 rounded p-1 text-workspace-secondary hover:bg-workspace-elevated hover:text-workspace-text ${controlFocus}`}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                );
+              })
+            ) : (
+              <span className="flex shrink-0 items-center gap-2 px-1.5 py-2.5 text-xs font-semibold text-workspace-secondary">
+                <Table2 size={16} className="shrink-0" />
+                Table Preview
+              </span>
             )}
           </div>
-          {!selected && (
+          {!activeTab && (
             <div className="flex flex-wrap items-center justify-end gap-1.5 border-b border-workspace-border px-3 py-2.5">
               {[
                 { label: "Refresh", Icon: RefreshCw },
@@ -629,21 +707,41 @@ export default function DataExplorerPage() {
                 )}
               </EmptyState>
             </div>
-          ) : selected ? (
-            <>
-              <Preview
-                key={`${scopeKey}/${objectKey(selected)}`}
-                object={selected}
-                result={match?.result}
-                loading={!match}
-                refresh={() => setVersion((value) => value + 1)}
-              />
-              {match?.error && (
-                <div className="p-3">
-                  <Feedback message={match.error} error />
+          ) : openTabs.length ? (
+            openTabs.map((tab) => {
+              const key = tableTabKey(tab);
+              const version = versions[key] ?? 0;
+              const previewKey = JSON.stringify([
+                scopeKey,
+                tab.schema,
+                tab.name,
+                version,
+              ]);
+              const preview = previews[key];
+              const match = preview?.key === previewKey ? preview : undefined;
+              return (
+                <div
+                  key={key}
+                  className={
+                    key === activeTabKey
+                      ? "flex min-h-0 flex-1 flex-col"
+                      : "hidden"
+                  }
+                >
+                  <Preview
+                    object={tab}
+                    result={match?.result}
+                    loading={!match}
+                    refresh={() => refreshTab(key)}
+                  />
+                  {match?.error && (
+                    <div className="p-3">
+                      <Feedback message={match.error} error />
+                    </div>
+                  )}
                 </div>
-              )}
-            </>
+              );
+            })
           ) : (
             <div className="grid grow place-items-center">
               <EmptyState
