@@ -1,48 +1,93 @@
+mod commands;
+mod core;
 mod database;
+mod features;
+mod security;
+mod storage;
 
-use tauri::{AppHandle, Manager, State};
-
-#[tauri::command]
-async fn prepare_local_storage(
-    app: AppHandle,
-    store: State<'_, database::Store>,
-) -> Result<(), String> {
-    const STORAGE_ERROR: &str = "Could not prepare local storage";
-
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| STORAGE_ERROR)?
-        .join("workspace");
-    let path = directory.clone();
-    tauri::async_runtime::spawn_blocking(move || std::fs::create_dir_all(path))
-        .await
-        .map_err(|_| STORAGE_ERROR)?
-        .map_err(|_| STORAGE_ERROR)?;
-    store.initialize(&directory).await
-}
+use commands::query::RunningQueries;
+use core::state::AppState;
+use std::sync::Arc;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "row_beacon_lib=info".into()),
+        )
+        .init();
+
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(database::Store::default())
-        .manage(database::RunningQueries::default())
+        .manage(AppState::new())
+        .manage(RunningQueries::default())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let state = handle.state::<AppState>();
+                if let Err(error) = state.initialize(&handle).await {
+                    tracing::error!(code = error.code.as_str(), "startup failed");
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
-            prepare_local_storage,
-            database::load_workspace,
-            database::save_connection,
-            database::remove_connection,
-            database::test_connection,
-            database::open_connection,
-            database::list_databases,
-            database::list_database_objects,
-            database::preview_table,
-            database::run_query,
-            database::stop_query,
-            database::export_csv
+            commands::startup::initialize_application,
+            commands::startup::get_application_status,
+            commands::startup::load_workspace,
+            commands::startup::prepare_local_storage,
+            commands::workspaces::list_workspaces,
+            commands::workspaces::get_active_workspace,
+            commands::workspaces::create_workspace,
+            commands::workspaces::update_workspace,
+            commands::workspaces::set_active_workspace,
+            commands::connections::list_connections,
+            commands::connections::get_connection,
+            commands::connections::create_connection,
+            commands::connections::update_connection,
+            commands::connections::save_connection,
+            commands::connections::duplicate_connection,
+            commands::connections::delete_connection,
+            commands::connections::remove_connection,
+            commands::connections::test_connection,
+            commands::connections::connect_database,
+            commands::connections::open_connection,
+            commands::connections::disconnect_database,
+            commands::connections::get_connection_status,
+            commands::connections::list_active_sessions,
+            commands::connections::list_recent_connections,
+            commands::connections::get_database_capabilities,
+            commands::connections::parse_connection_url,
+            commands::connections::check_credential_availability,
+            commands::query::list_databases,
+            commands::query::list_database_objects,
+            commands::query::preview_table,
+            commands::query::run_query,
+            commands::query::stop_query,
+            commands::query::export_csv,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            let handles = handle.try_state::<AppState>().and_then(|state| {
+                state.services().ok().map(|services| {
+                    (
+                        Arc::clone(&services.connections),
+                        Arc::clone(&services.storage),
+                    )
+                })
+            });
+            if let Some((connections, storage)) = handles {
+                tauri::async_runtime::block_on(async move {
+                    connections.shutdown().await;
+                    storage.close().await;
+                });
+            }
+        }
+    });
 }

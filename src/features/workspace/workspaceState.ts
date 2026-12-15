@@ -19,15 +19,15 @@ export interface WorkspaceState {
 
 export function toWorkspaceState(data: WorkspaceData): WorkspaceState {
   return {
-    name: "Default Workspace",
+    name: data.workspace.name,
     connections: data.connections.map(
-      ({ id, name, environment, config, lastUsedAt }) => ({
+      ({ id, name, environment, config, lastConnectedAt }) => ({
         id,
         name,
         environment,
         engine: engines[config.engine].label,
         hostname: config.engine === "sqlite" ? undefined : config.host,
-        lastUsedAt: lastUsedAt ?? undefined,
+        lastUsedAt: lastConnectedAt ?? undefined,
       }),
     ),
     queryHistory: data.queryHistory,

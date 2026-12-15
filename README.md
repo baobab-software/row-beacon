@@ -14,7 +14,7 @@ Windows · macOS · Linux (target platforms)
 
 </div>
 
-> **Development status:** RowBeacon is in early development. The default branch currently contains the Tauri application foundation. Database functionality and downloadable desktop releases are not yet established.
+> **Development status:** RowBeacon is in early development. v0.2.0 adds the database foundation: local workspaces, secure credential storage, versioned migrations, live connection sessions, and a verified PostgreSQL adapter. Other engines and downloadable desktop releases are not yet established.
 
 ## What is RowBeacon?
 
@@ -28,13 +28,23 @@ The following relational database engines are on our roadmap.
 
 | Database | Status |
 | --- | --- |
-| [PostgreSQL](https://www.postgresql.org/) | Planned |
-| [MySQL](https://www.mysql.com/) | Planned |
-| [MariaDB](https://mariadb.org/) | Planned |
-| [SQLite](https://sqlite.org/) | Planned |
-| [Microsoft SQL Server](https://www.microsoft.com/en-us/sql-server) | Planned |
+| [PostgreSQL](https://www.postgresql.org/) | Available in v0.2.0 (verified adapter) |
+| [MySQL](https://www.mysql.com/) | Coming soon |
+| [MariaDB](https://mariadb.org/) | Coming soon |
+| [SQLite](https://sqlite.org/) | Coming soon |
+| [Microsoft SQL Server](https://www.microsoft.com/en-us/sql-server) | Coming soon |
 
 MongoDB and other non-relational engines are outside the current scope.
+
+### What works today
+
+- Create local workspaces and store connection profiles in a migrated SQLite database.
+- Save connection passwords in the operating-system credential store, or keep them for the session only.
+- Test a real PostgreSQL connection and see server version, latency and SSL status.
+- Open, track and disconnect live sessions, with connection history recorded locally.
+- Explore PostgreSQL databases, schemas and tables, run SQL, and export results as CSV.
+
+See [docs/database-foundation.md](docs/database-foundation.md) for the architecture, schema, limitations and next milestone.
 
 ## Features
 
@@ -109,9 +119,21 @@ npm run lint
 npm run format:check
 npm run format
 npm run build
+npm test
 cargo check --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
+
+PostgreSQL integration tests need the Compose fixture and an explicit URL:
+
+```bash
+docker compose -f docker-compose.test.yml up -d
+export ROWBEACON_POSTGRES_URL='postgres://rowbeacon_test:rowbeacon_test@localhost:5432/rowbeacon_test'
+cargo test --manifest-path src-tauri/Cargo.toml
+docker compose -f docker-compose.test.yml down -v
+```
+
+The fixture uses synthetic data only. Never point it at a database that holds real data.
 
 ## Project structure
 
@@ -125,11 +147,11 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ## Roadmap
 
-- [ ] Establish the desktop workspace and shared UI
-- [ ] Implement connection management and secure credential storage
-- [ ] Deliver the first complete database adapter
-- [ ] Implement schema exploration and paginated table previews
-- [ ] Implement SQL execution and query results
+- [x] Establish the desktop workspace and shared UI
+- [x] Implement connection management and secure credential storage
+- [x] Deliver the first complete database adapter (PostgreSQL)
+- [x] Implement schema exploration and paginated table previews
+- [x] Implement SQL execution and query results
 - [ ] Add remaining planned database engines
 - [ ] Add RowBeacon Assist
 - [ ] Add validated cross-engine database conversion

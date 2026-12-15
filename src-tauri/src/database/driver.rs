@@ -1,4 +1,4 @@
-use super::model::{Catalog, DatabaseObject, DbResult, Engine, QueryOutput, Target, TlsMode};
+use super::model::{Catalog, DatabaseObject, DbResult, Engine, QueryOutput, SslMode, Target};
 use futures_util::TryStreamExt;
 use sqlx::{
     Column, ConnectOptions, Either, Row, TypeInfo, ValueRef,
@@ -12,6 +12,7 @@ use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
+#[allow(dead_code)]
 pub const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CELL_BYTES: usize = 16 * 1024;
 const MAX_RESULT_BYTES: usize = 4 * 1024 * 1024;
@@ -34,21 +35,23 @@ async fn connect(target: &Target) -> DbResult<Session> {
 
 async fn connect_inner(target: &Target) -> DbResult<Session> {
     let config = &target.config;
-    config.validate()?;
     let host = config.host.trim_start_matches('[').trim_end_matches(']');
     match config.engine {
         Engine::Postgresql => {
+            let statement_timeout = config.query_timeout_ms.to_string();
             let mut options = PgConnectOptions::new()
                 .host(host)
-                .port(config.port.unwrap_or(5432))
+                .port(config.effective_port().unwrap_or(5432))
                 .username(&config.username)
                 .password(&target.password)
-                .ssl_mode(match config.tls {
-                    TlsMode::Verify => PgSslMode::VerifyFull,
-                    TlsMode::Require => PgSslMode::Require,
-                    TlsMode::Disable => PgSslMode::Disable,
+                .ssl_mode(match config.ssl_mode {
+                    SslMode::Disable => PgSslMode::Disable,
+                    SslMode::Prefer => PgSslMode::Prefer,
+                    SslMode::Require => PgSslMode::Require,
+                    SslMode::VerifyCa => PgSslMode::VerifyCa,
+                    SslMode::VerifyFull => PgSslMode::VerifyFull,
                 })
-                .options([("statement_timeout", "30000")])
+                .options([("statement_timeout", statement_timeout.as_str())])
                 .disable_statement_logging();
             if !config.database.is_empty() {
                 options = options.database(&config.database);
@@ -62,13 +65,14 @@ async fn connect_inner(target: &Target) -> DbResult<Session> {
         Engine::Mysql | Engine::Mariadb => {
             let mut options = MySqlConnectOptions::new()
                 .host(host)
-                .port(config.port.unwrap_or(3306))
+                .port(config.effective_port().unwrap_or(3306))
                 .username(&config.username)
                 .password(&target.password)
-                .ssl_mode(match config.tls {
-                    TlsMode::Verify => MySqlSslMode::VerifyIdentity,
-                    TlsMode::Require => MySqlSslMode::Required,
-                    TlsMode::Disable => MySqlSslMode::Disabled,
+                .ssl_mode(match config.ssl_mode {
+                    SslMode::Disable => MySqlSslMode::Disabled,
+                    SslMode::Prefer => MySqlSslMode::Preferred,
+                    SslMode::Require => MySqlSslMode::Required,
+                    SslMode::VerifyCa | SslMode::VerifyFull => MySqlSslMode::VerifyIdentity,
                 })
                 .disable_statement_logging();
             if !config.database.is_empty() {
@@ -93,7 +97,7 @@ async fn connect_inner(target: &Target) -> DbResult<Session> {
         Engine::Sqlserver => {
             let mut options = tiberius::Config::new();
             options.host(host);
-            options.port(config.port.unwrap_or(1433));
+            options.port(config.effective_port().unwrap_or(1433));
             options.application_name("RowBeacon");
             options.authentication(AuthMethod::sql_server(
                 &config.username,
@@ -102,15 +106,17 @@ async fn connect_inner(target: &Target) -> DbResult<Session> {
             if !config.database.is_empty() {
                 options.database(&config.database);
             }
-            match config.tls {
-                TlsMode::Verify => options.encryption(EncryptionLevel::Required),
-                TlsMode::Require => {
+            match config.ssl_mode {
+                SslMode::VerifyFull | SslMode::VerifyCa => {
+                    options.encryption(EncryptionLevel::Required)
+                }
+                SslMode::Prefer | SslMode::Require => {
                     options.encryption(EncryptionLevel::Required);
                     options.trust_cert();
                 }
-                TlsMode::Disable => options.encryption(EncryptionLevel::NotSupported),
+                SslMode::Disable => options.encryption(EncryptionLevel::NotSupported),
             }
-            let tcp = TcpStream::connect((host, config.port.unwrap_or(1433)))
+            let tcp = TcpStream::connect((host, config.effective_port().unwrap_or(1433)))
                 .await
                 .map_err(
                     |_| "Could not reach SQL Server. Check the host, port and network access.",
@@ -393,6 +399,7 @@ pub fn quote_ident(engine: Engine, name: &str) -> DbResult<String> {
     })
 }
 
+#[allow(dead_code)]
 pub async fn test(target: &Target) -> DbResult<u64> {
     let output = execute(target, "SELECT 1", None, 1).await?;
     Ok(output.elapsed_ms)
@@ -491,4 +498,63 @@ pub fn explain(engine: Engine, sql: &str) -> DbResult<String> {
         _ => "EXPLAIN",
     };
     Ok(format!("{prefix} {statement}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target() -> Option<Target> {
+        let url = std::env::var("ROWBEACON_POSTGRES_URL").ok()?;
+        let parsed = crate::features::connections::validation::parse_connection_url(&url).ok()?;
+        let mut config = parsed.config;
+        if matches!(config.ssl_mode, SslMode::VerifyCa | SslMode::VerifyFull) {
+            config.ssl_mode = SslMode::Prefer;
+        }
+        Some(Target {
+            config,
+            password: parsed.password.unwrap_or_default().into(),
+        })
+    }
+
+    #[tokio::test]
+    async fn explores_and_queries_a_real_postgresql_database() {
+        let Some(target) = target() else {
+            eprintln!("skipping: set ROWBEACON_POSTGRES_URL to run PostgreSQL tests");
+            return;
+        };
+
+        let databases = databases(&target).await.unwrap();
+        assert!(databases.iter().any(|name| name == "rowbeacon_test"));
+
+        let catalog = objects(&target).await.unwrap();
+        assert!(
+            catalog
+                .objects
+                .iter()
+                .any(|object| object.name == "customers")
+        );
+        assert!(catalog.schemas.iter().any(|schema| schema == "analytics"));
+
+        let output = execute(
+            &target,
+            "SELECT count(*) AS customer_count FROM public.customers",
+            None,
+            100,
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.columns, vec!["customer_count".to_owned()]);
+        assert!(
+            output.rows[0][0]
+                .as_deref()
+                .unwrap_or("0")
+                .parse::<u64>()
+                .unwrap()
+                >= 3
+        );
+
+        let preview = preview(&target, "public", "orders").await.unwrap();
+        assert!(preview.columns.iter().any(|column| column == "status"));
+    }
 }

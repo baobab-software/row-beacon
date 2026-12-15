@@ -3,7 +3,10 @@ use zeroize::Zeroizing;
 
 pub type DbResult<T> = Result<T, String>;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+pub const DEFAULT_CONNECTION_TIMEOUT_MS: u32 = 10_000;
+pub const DEFAULT_QUERY_TIMEOUT_MS: u32 = 30_000;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Engine {
     Postgresql,
@@ -13,16 +16,91 @@ pub enum Engine {
     Sqlserver,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "kebab-case")]
-pub enum TlsMode {
-    #[default]
-    Verify,
-    Require,
-    Disable,
+impl Engine {
+    pub const ALL: [Engine; 5] = [
+        Engine::Postgresql,
+        Engine::Mysql,
+        Engine::Mariadb,
+        Engine::Sqlite,
+        Engine::Sqlserver,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Engine::Postgresql => "postgresql",
+            Engine::Mysql => "mysql",
+            Engine::Mariadb => "mariadb",
+            Engine::Sqlite => "sqlite",
+            Engine::Sqlserver => "sqlserver",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|engine| engine.as_str() == value)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Engine::Postgresql => "PostgreSQL",
+            Engine::Mysql => "MySQL",
+            Engine::Mariadb => "MariaDB",
+            Engine::Sqlite => "SQLite",
+            Engine::Sqlserver => "Microsoft SQL Server",
+        }
+    }
+
+    pub fn default_port(self) -> Option<u16> {
+        match self {
+            Engine::Postgresql => Some(5432),
+            Engine::Mysql | Engine::Mariadb => Some(3306),
+            Engine::Sqlite => None,
+            Engine::Sqlserver => Some(1433),
+        }
+    }
+
+    pub fn supports_ssl(self) -> bool {
+        !matches!(self, Engine::Sqlite)
+    }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SslMode {
+    Disable,
+    Prefer,
+    Require,
+    VerifyCa,
+    #[default]
+    VerifyFull,
+}
+
+impl SslMode {
+    pub const ALL: [SslMode; 5] = [
+        SslMode::Disable,
+        SslMode::Prefer,
+        SslMode::Require,
+        SslMode::VerifyCa,
+        SslMode::VerifyFull,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SslMode::Disable => "disable",
+            SslMode::Prefer => "prefer",
+            SslMode::Require => "require",
+            SslMode::VerifyCa => "verify-ca",
+            SslMode::VerifyFull => "verify-full",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.as_str() == value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Environment {
     Development,
@@ -32,88 +110,94 @@ pub enum Environment {
     Other,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+impl Environment {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Environment::Development => "development",
+            Environment::Testing => "testing",
+            Environment::Staging => "staging",
+            Environment::Production => "production",
+            Environment::Other => "other",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "development" => Some(Environment::Development),
+            "testing" => Some(Environment::Testing),
+            "staging" => Some(Environment::Staging),
+            "production" => Some(Environment::Production),
+            "other" => Some(Environment::Other),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Config {
+pub struct ConnectionConfig {
     pub engine: Engine,
     #[serde(default)]
     pub host: String,
+    #[serde(default)]
     pub port: Option<u16>,
     #[serde(default)]
     pub database: String,
     #[serde(default)]
     pub username: String,
+    /// Only meaningful for the (not yet available) external SQLite adapter.
     #[serde(default)]
     pub file_path: String,
     #[serde(default)]
-    pub tls: TlsMode,
+    pub ssl_mode: SslMode,
+    #[serde(default = "default_connection_timeout")]
+    pub connection_timeout_ms: u32,
+    #[serde(default = "default_query_timeout")]
+    pub query_timeout_ms: u32,
+    #[serde(default)]
+    pub read_only: bool,
 }
 
-impl Config {
+fn default_connection_timeout() -> u32 {
+    DEFAULT_CONNECTION_TIMEOUT_MS
+}
+
+fn default_query_timeout() -> u32 {
+    DEFAULT_QUERY_TIMEOUT_MS
+}
+
+impl ConnectionConfig {
+    pub fn effective_port(&self) -> Option<u16> {
+        self.port.or_else(|| self.engine.default_port())
+    }
+
+    /// Connectivity-relevant fields. Used to invalidate connection tests.
+    #[allow(dead_code)]
     pub fn same_endpoint(&self, previous: &Self) -> bool {
         self.engine == previous.engine
             && self.host == previous.host
-            && self.port == previous.port
+            && self.effective_port() == previous.effective_port()
+            && self.database == previous.database
             && self.username == previous.username
-            && self.tls == previous.tls
-    }
-
-    pub fn validate(&self) -> DbResult<()> {
-        if self.engine == Engine::Sqlite {
-            return if self.file_path.trim().is_empty() {
-                Err("Choose an existing SQLite database file.".into())
-            } else {
-                Ok(())
-            };
-        }
-        if self.host.trim().is_empty()
-            || self.host.contains(['/', '@', '?', '#', '\\'])
-            || self.host.chars().any(char::is_whitespace)
-        {
-            return Err("Enter a hostname or IP address.".into());
-        }
-        if self.port == Some(0) || self.username.trim().is_empty() {
-            return Err("Enter a valid port and a database username.".into());
-        }
-        Ok(())
+            && self.ssl_mode == previous.ssl_mode
+            && self.read_only == previous.read_only
+            && self.file_path == previous.file_path
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Profile {
-    pub id: String,
-    pub name: String,
-    pub environment: Environment,
-    pub config: Config,
-    pub created_at: String,
-    pub last_used_at: Option<String>,
-    pub has_saved_password: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProfileInput {
-    pub id: Option<String>,
-    pub name: String,
-    pub environment: Environment,
-    pub config: Config,
-    pub password: Option<String>,
-    pub remember_password: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TestInput {
-    pub id: Option<String>,
-    pub config: Config,
-    pub password: Option<String>,
-}
-
+/// A resolved connection target. The password is zeroed on drop.
 #[derive(Clone)]
 pub struct Target {
-    pub config: Config,
+    pub config: ConnectionConfig,
     pub password: Zeroizing<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerInfo {
+    pub server_version: String,
+    pub database_name: String,
+    pub ssl_status: String,
 }
 
 #[derive(Default, Serialize)]

@@ -3,11 +3,14 @@ import mysql from "devicon/icons/mysql/mysql-original.svg?url";
 import mariadb from "devicon/icons/mariadb/mariadb-original.svg?url";
 import sqlite from "devicon/icons/sqlite/sqlite-original.svg?url";
 import sqlserver from "devicon/icons/microsoftsqlserver/microsoftsqlserver-original.svg?url";
-import type {
-  ConnectionConfig,
-  Engine,
-  Environment,
-  ProfileInput,
+import { databaseService } from "./service";
+import {
+  DEFAULT_CONNECTION_TIMEOUT_MS,
+  DEFAULT_QUERY_TIMEOUT_MS,
+  type ConnectionConfig,
+  type ConnectionInput,
+  type Engine,
+  type Environment,
 } from "./types";
 
 export const engines = {
@@ -22,6 +25,17 @@ export const engines = {
 >;
 
 export const engineOptions = Object.keys(engines) as Engine[];
+
+/**
+ * Only engines with a registered, exercised adapter may be used to create
+ * connections. The rest stay visible so the roadmap is clear, but the backend
+ * rejects them as unsupported.
+ */
+export const availableEngines: readonly Engine[] = ["postgresql"];
+
+export function engineAvailable(engine: Engine) {
+  return availableEngines.includes(engine);
+}
 
 export const environments = {
   development: {
@@ -56,7 +70,10 @@ export function emptyConfig(engine: Engine = "postgresql"): ConnectionConfig {
     username: "",
     database: "",
     filePath: "",
-    tls: "verify",
+    sslMode: "verify-full",
+    connectionTimeoutMs: DEFAULT_CONNECTION_TIMEOUT_MS,
+    queryTimeoutMs: DEFAULT_QUERY_TIMEOUT_MS,
+    readOnly: false,
   };
 }
 
@@ -70,57 +87,25 @@ export function connectionLocation(config: ConnectionConfig) {
   return `${host}${port ? `:${port}` : ""}${config.database ? `/${config.database}` : ""}`;
 }
 
-const schemes: Record<string, Engine> = {
-  "postgres:": "postgresql",
-  "postgresql:": "postgresql",
-  "mysql:": "mysql",
-  "mariadb:": "mariadb",
-  "sqlite:": "sqlite",
-  "sqlserver:": "sqlserver",
-  "mssql:": "sqlserver",
-};
-
-export function importConnectionUrl(value: string): ProfileInput {
-  const url = new URL(value.trim());
-  const engine = Object.prototype.hasOwnProperty.call(schemes, url.protocol)
-    ? schemes[url.protocol]
-    : undefined;
-  if (!engine)
-    throw new Error(
-      "Use a PostgreSQL, MySQL, MariaDB, SQLite or SQL Server URL.",
-    );
-  const config = emptyConfig(engine);
-  if (engine === "sqlite") {
-    if (url.hostname || !url.pathname || url.pathname === "/")
-      throw new Error("Use an absolute local SQLite file URL.");
-    const path = decodeURIComponent(url.pathname);
-    config.filePath = /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path;
-  } else {
-    if (!url.hostname)
-      throw new Error("The URL must contain a database hostname.");
-    config.host = url.hostname;
-    config.port = url.port ? Number(url.port) : config.port;
-    config.username = decodeURIComponent(url.username);
-    config.database = decodeURIComponent(url.pathname.replace(/^\//, ""));
-    const sslMode = url.searchParams.get("sslmode")?.toLowerCase();
-    if (sslMode === "disable" || url.searchParams.get("encrypt") === "false")
-      config.tls = "disable";
-    if (
-      sslMode === "require" ||
-      url.searchParams.get("trustServerCertificate") === "true"
-    )
-      config.tls = "require";
-  }
+/**
+ * Connection URLs are parsed by the backend so credentials are decoded with
+ * the same rules that the adapter uses, and unsupported parameters are
+ * rejected before a password ever reaches local storage.
+ */
+export async function importConnectionUrl(
+  value: string,
+): Promise<ConnectionInput> {
+  const parsed = await databaseService.parseUrl(value);
   return {
-    config,
+    config: parsed.config,
     environment: "development",
     name: (
-      config.database ||
-      config.host ||
-      config.filePath.split(/[\\/]/).pop() ||
+      parsed.suggestedName ||
+      parsed.config.database ||
+      parsed.config.host ||
       ""
     ).slice(0, 100),
-    password: url.password ? decodeURIComponent(url.password) : undefined,
+    password: parsed.password ?? undefined,
     rememberPassword: true,
   };
 }

@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import type { WorkspaceData } from "../database/types";
-import { prepareLocalStorage } from "./initialization.service";
-
-const MINIMUM_SPLASH_DURATION_MS = 3_000;
+import {
+  onStartupStage,
+  prepareLocalStorage,
+  type StartupStage,
+} from "./initialization.service";
 
 export type InitializationState = (
   | { status: "loading"; stage: "launch" | "local-storage" | "workspace" }
@@ -20,24 +22,28 @@ export function useAppInitialization() {
 
   useEffect(() => {
     let active = true;
-    let readyTimer: number | undefined;
-
-    function showWorkspace(data: WorkspaceData) {
-      setInitialization({
-        status: "ready",
-        stage: "workspace",
-        message: "Workspace ready",
-        data,
-      });
-    }
+    let unlisten: (() => void) | undefined;
 
     async function initialize() {
-      const startedAt = performance.now();
       setInitialization({
         status: "loading",
         stage: "local-storage",
         message: "Preparing local storage…",
       });
+
+      try {
+        unlisten = await onStartupStage((stage: StartupStage) => {
+          if (!active || stage.status !== "active") return;
+          setInitialization((current) =>
+            current.status === "loading"
+              ? { ...current, message: `${stage.label}…` }
+              : current,
+          );
+        });
+      } catch {
+        // Stage events are a progressive enhancement; initialization still
+        // works if the event bridge is unavailable.
+      }
 
       let data: WorkspaceData;
       try {
@@ -47,27 +53,20 @@ export function useAppInitialization() {
           setInitialization({
             status: "error",
             stage: "local-storage",
-            message: "Couldn’t prepare local storage.",
+            message:
+              "Couldn’t prepare local storage. Check the application data directory and retry.",
           });
         }
         return;
       }
 
       if (!active) return;
-
-      const remaining =
-        MINIMUM_SPLASH_DURATION_MS - (performance.now() - startedAt);
-      if (remaining <= 0) {
-        showWorkspace(data);
-        return;
-      }
-
       setInitialization({
-        status: "loading",
+        status: "ready",
         stage: "workspace",
-        message: "Opening workspace…",
+        message: "Workspace ready",
+        data,
       });
-      readyTimer = window.setTimeout(() => showWorkspace(data), remaining);
     }
 
     // Let the webview paint the splash before invoking the native command.
@@ -78,7 +77,7 @@ export function useAppInitialization() {
     return () => {
       active = false;
       cancelAnimationFrame(frame);
-      window.clearTimeout(readyTimer);
+      unlisten?.();
     };
   }, [attempt]);
 

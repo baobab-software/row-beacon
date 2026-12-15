@@ -58,9 +58,13 @@ function ProfileItem({ profile, view, busy, open, actions }: ProfileItemProps) {
   const engine = engines[profile.config.engine];
   const environment = environments[profile.environment];
   const location = connectionLocation(profile.config);
-  const lastUsed = profile.lastUsedAt
-    ? formatActivity(Date.parse(profile.lastUsedAt), new Date())
+  const lastUsed = profile.lastConnectedAt
+    ? formatActivity(Date.parse(profile.lastConnectedAt), new Date())
     : "Never used";
+  const connected = profile.sessionStatus === "connected";
+  const connecting =
+    profile.sessionStatus === "connecting" ||
+    profile.sessionStatus === "disconnecting";
   const compact = view === "list";
   return (
     <li
@@ -93,6 +97,26 @@ function ProfileItem({ profile, view, busy, open, actions }: ProfileItemProps) {
         >
           {environment.label}
         </span>
+        {connected && (
+          <span className="inline-flex items-center gap-1 rounded-md bg-workspace-emerald/12 px-2 py-1 font-semibold text-workspace-emerald">
+            <span className="size-1.5 rounded-full bg-workspace-emerald" />
+            Connected
+          </span>
+        )}
+        {connecting && (
+          <span className="rounded-md bg-workspace-warning/12 px-2 py-1 font-semibold text-workspace-warning">
+            {profile.sessionStatus === "connecting"
+              ? "Connecting…"
+              : "Disconnecting…"}
+          </span>
+        )}
+        {profile.color && (
+          <span
+            aria-label="Connection colour"
+            className="size-2.5 rounded-full"
+            style={{ backgroundColor: profile.color }}
+          />
+        )}
       </div>
       <div
         className={`flex items-center justify-between gap-3 ${compact ? "ml-auto" : "mt-4 border-t border-workspace-border pt-3"}`}
@@ -100,11 +124,11 @@ function ProfileItem({ profile, view, busy, open, actions }: ProfileItemProps) {
         <span className="text-[11px] text-workspace-muted">{lastUsed}</span>
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || connecting}
           onClick={open}
           className={`cursor-pointer disabled:opacity-50 ${secondaryButton}`}
         >
-          Open
+          {connected ? "Disconnect" : connecting ? "Working…" : "Open"}
         </button>
         <details
           className={compact ? "relative" : "absolute top-4 right-4"}
@@ -176,8 +200,8 @@ export default function ConnectionsPage() {
       if (sort === "created")
         return Date.parse(b.createdAt) - Date.parse(a.createdAt);
       return (
-        (b.lastUsedAt ? Date.parse(b.lastUsedAt) : 0) -
-          (a.lastUsedAt ? Date.parse(a.lastUsedAt) : 0) ||
+        (b.lastConnectedAt ? Date.parse(b.lastConnectedAt) : 0) -
+          (a.lastConnectedAt ? Date.parse(a.lastConnectedAt) : 0) ||
         a.name.localeCompare(b.name)
       );
     });
@@ -372,7 +396,14 @@ export default function ConnectionsPage() {
               view={view}
               busy={busy !== undefined}
               open={() =>
-                void act(profile, () => workspace.openConnection(profile.id))
+                void act(profile, async () => {
+                  if (profile.sessionStatus === "connected") {
+                    await workspace.disconnectConnection(profile.id);
+                    setMessage({ text: `${profile.name} · Disconnected.` });
+                  } else {
+                    await workspace.openConnection(profile.id);
+                  }
+                })
               }
               actions={[
                 {
@@ -383,12 +414,18 @@ export default function ConnectionsPage() {
                   label: "Test Connection",
                   run: () =>
                     void act(profile, async () => {
-                      const time = await databaseService.test({
+                      const result = await databaseService.test({
                         id: profile.id,
                         config: profile.config,
                       });
+                      if (!result.success) {
+                        throw new Error(
+                          result.error?.message ??
+                            "The connection test failed.",
+                        );
+                      }
                       setMessage({
-                        text: `${profile.name} · Connection successful · ${time} ms`,
+                        text: `${profile.name} · Connection successful · ${result.connectionLatencyMs} ms${result.serverVersion ? ` · ${result.serverVersion}` : ""}`,
                       });
                     }),
                 },

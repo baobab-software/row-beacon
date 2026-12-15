@@ -96,6 +96,11 @@ export function WorkspacePage({
     await refresh();
   }
 
+  async function disconnectConnection(id: string) {
+    await databaseService.disconnect(id);
+    await refresh();
+  }
+
   async function onSaved(profile: ConnectionProfile, connect: boolean) {
     refreshRevision.current++;
     setData((current) => ({
@@ -126,11 +131,14 @@ export function WorkspacePage({
     <DatabaseContext.Provider
       value={{
         profiles: data.connections,
+        workspace: data.workspace,
+        sessions: data.activeSessions,
         activeId,
         selectConnection,
         showWizard,
         refresh,
         openConnection,
+        disconnectConnection,
       }}
     >
       <AppShell
