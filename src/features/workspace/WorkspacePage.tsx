@@ -88,7 +88,7 @@ export function WorkspacePage({
 
   async function openConnection(
     id: string,
-    page: "/sql-editor" | "/data-explorer" = "/sql-editor",
+    page: "/sql-editor" | "/data-explorer" = "/data-explorer",
   ) {
     await databaseService.open(id);
     selectConnection(id);

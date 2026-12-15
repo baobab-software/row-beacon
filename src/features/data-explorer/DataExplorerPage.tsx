@@ -341,7 +341,7 @@ export default function DataExplorerPage() {
   return (
     <section
       aria-label="Data Explorer"
-      className="flex min-h-[calc(100dvh_-_8.375rem)] min-w-0 flex-col gap-3.5"
+      className="flex h-full min-h-0 min-w-0 flex-col gap-3.5"
     >
       <DatabaseSelectors
         catalog={catalog}
@@ -351,10 +351,10 @@ export default function DataExplorerPage() {
         connectionRef={connectionInput}
       />
       {catalog.error && <Feedback message={catalog.error} error />}
-      <div className="grid min-h-0 grow gap-2.5 @min-[43rem]:grid-cols-[minmax(11rem,1fr)_minmax(0,3.15fr)]">
+      <div className="grid min-h-0 grow gap-2.5 @min-[43rem]:grid-cols-[minmax(11rem,1fr)_minmax(0,3.15fr)] @min-[43rem]:grid-rows-[minmax(0,1fr)]">
         <aside
           aria-label="Database objects"
-          className={`flex flex-col p-2.5 ${workspacePanel}`}
+          className={`flex min-h-0 flex-col p-2.5 ${workspacePanel}`}
         >
           <h2 className="rounded-lg border border-workspace-emerald/30 bg-workspace-emerald/10 px-2.5 py-2 text-xs font-semibold text-workspace-emerald">
             Objects
@@ -383,7 +383,7 @@ export default function DataExplorerPage() {
               Loading objects…
             </p>
           ) : (
-            <div className="mt-2 max-h-[min(60dvh,35rem)] overflow-y-auto">
+            <div className="mt-2 min-h-0 flex-1 overflow-y-auto">
               {!groups.length && (
                 <p className="px-1 py-3 text-xs text-workspace-secondary">
                   {connection
