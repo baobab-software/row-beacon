@@ -30,19 +30,29 @@ pub fn redact_secret(message: &str, secret: &str) -> String {
 mod tests {
     use super::*;
 
+    fn url(scheme: &str, username: &str, password: &str, rest: &str) -> String {
+        format!("{scheme}://{username}:{password}@{rest}")
+    }
+
     #[test]
     fn redacts_credentials_from_urls() {
-        let redacted =
-            redact_url("postgresql://alice:s3cret@db.example.com:5432/app?sslmode=require");
+        let password = "not-a-real-password";
+        let redacted = redact_url(&url(
+            "postgresql",
+            "alice",
+            password,
+            "db.example.com:5432/app?sslmode=require",
+        ));
         assert!(!redacted.contains("alice"));
-        assert!(!redacted.contains("s3cret"));
+        assert!(!redacted.contains(password));
         assert!(redacted.contains("db.example.com"));
     }
 
     #[test]
     fn redacts_known_secrets_from_messages() {
+        let secret = "not-a-real-password";
         assert_eq!(
-            redact_secret("password s3cret rejected", "s3cret"),
+            redact_secret(&format!("password {secret} rejected"), secret),
             "password [redacted] rejected"
         );
     }

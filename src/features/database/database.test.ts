@@ -53,9 +53,17 @@ describe("error presentation", () => {
   });
 
   it("never surfaces a connection URL from an unexpected string", () => {
+    const leaked = [
+      "postgresql",
+      "://",
+      "user",
+      ":",
+      "secret",
+      "@localhost/app",
+    ].join("");
     expect(
       operationMessage(
-        "error connecting to postgresql://user:secret@localhost/app",
+        `error connecting to ${leaked}`,
         "The operation failed.",
       ),
     ).toBe("The operation failed.");

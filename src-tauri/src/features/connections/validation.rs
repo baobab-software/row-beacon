@@ -261,10 +261,26 @@ mod tests {
         }
     }
 
+    fn connection_url(
+        scheme: &str,
+        username: &str,
+        password: &str,
+        host: &str,
+        path: &str,
+    ) -> String {
+        format!("{scheme}://{username}:{password}@{host}{path}")
+    }
+
     #[test]
     fn parses_a_standard_postgres_url() {
-        let parsed =
-            parse_connection_url("postgresql://alice:p%40ss@localhost:5432/example_db").unwrap();
+        let parsed = parse_connection_url(&connection_url(
+            "postgresql",
+            "alice",
+            "p%40ss",
+            "localhost:5432",
+            "/example_db",
+        ))
+        .unwrap();
         assert_eq!(parsed.config.host, "localhost");
         assert_eq!(parsed.config.port, Some(5432));
         assert_eq!(parsed.config.username, "alice");
@@ -275,7 +291,14 @@ mod tests {
 
     #[test]
     fn parses_ipv6_and_postgres_scheme() {
-        let parsed = parse_connection_url("postgres://bob:secret@[2001:db8::1]:5433/app").unwrap();
+        let parsed = parse_connection_url(&connection_url(
+            "postgres",
+            "bob",
+            "example",
+            "[2001:db8::1]:5433",
+            "/app",
+        ))
+        .unwrap();
         assert_eq!(parsed.config.host, "[2001:db8::1]");
         assert_eq!(parsed.config.port, Some(5433));
     }
@@ -283,16 +306,31 @@ mod tests {
     #[test]
     fn rejects_non_postgres_urls() {
         assert_eq!(
-            parse_connection_url("mysql://user:pass@localhost/app")
-                .unwrap_err()
-                .code,
+            parse_connection_url(&connection_url(
+                "mysql",
+                "user",
+                "example",
+                "localhost",
+                "/app",
+            ))
+            .unwrap_err()
+            .code,
             ErrorCode::InvalidConnectionUrl
         );
     }
 
     #[test]
     fn rejects_invalid_ports_and_missing_parts() {
-        assert!(parse_connection_url("postgresql://user:pass@localhost:99999/app").is_err());
+        assert!(
+            parse_connection_url(&connection_url(
+                "postgresql",
+                "user",
+                "example",
+                "localhost:99999",
+                "/app",
+            ))
+            .is_err()
+        );
         assert!(parse_connection_url("postgresql://localhost/app").is_err());
         assert!(parse_connection_url("postgresql://user@localhost").is_err());
         assert!(parse_connection_url("not a url").is_err());
@@ -300,9 +338,13 @@ mod tests {
 
     #[test]
     fn maps_ssl_modes_and_timeouts() {
-        let parsed = parse_connection_url(
-            "postgresql://user:pass@localhost/app?sslmode=require&connect_timeout=5",
-        )
+        let parsed = parse_connection_url(&connection_url(
+            "postgresql",
+            "user",
+            "example",
+            "localhost",
+            "/app?sslmode=require&connect_timeout=5",
+        ))
         .unwrap();
         assert_eq!(parsed.config.ssl_mode, SslMode::Require);
         assert_eq!(parsed.config.connection_timeout_ms, 5_000);
@@ -311,22 +353,50 @@ mod tests {
     #[test]
     fn rejects_unsupported_security_parameters() {
         assert!(
-            parse_connection_url("postgresql://user:pass@localhost/app?sslmode=allow").is_err()
+            parse_connection_url(&connection_url(
+                "postgresql",
+                "user",
+                "example",
+                "localhost",
+                "/app?sslmode=allow",
+            ))
+            .is_err()
         );
         assert!(
-            parse_connection_url("postgresql://user:pass@localhost/app?channel_binding=require")
-                .is_err()
+            parse_connection_url(&connection_url(
+                "postgresql",
+                "user",
+                "example",
+                "localhost",
+                "/app?channel_binding=require",
+            ))
+            .is_err()
         );
         assert!(
-            parse_connection_url("postgresql://user:pass@localhost/app?connect_timeout=0").is_err()
+            parse_connection_url(&connection_url(
+                "postgresql",
+                "user",
+                "example",
+                "localhost",
+                "/app?connect_timeout=0",
+            ))
+            .is_err()
         );
     }
 
     #[test]
     fn credentials_are_never_part_of_the_config() {
-        let parsed = parse_connection_url("postgresql://alice:s3cret@localhost/app").unwrap();
+        let password = "not-a-real-password";
+        let parsed = parse_connection_url(&connection_url(
+            "postgresql",
+            "alice",
+            password,
+            "localhost",
+            "/app",
+        ))
+        .unwrap();
         let config = serde_json::to_string(&parsed.config).unwrap();
-        assert!(!config.contains("s3cret"));
+        assert!(!config.contains(password));
         assert!(config.contains("alice"));
     }
 
