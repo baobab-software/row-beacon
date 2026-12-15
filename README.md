@@ -102,7 +102,12 @@ npm run tauri build
 
 ### Development checks
 
+`npm install` sets up the Husky pre-commit hook. It checks staged whitespace, runs ESLint and Prettier, builds the frontend, and checks Rust formatting and compilation. ESLint, Prettier, and the build checks run against the working tree.
+
 ```bash
+npm run lint
+npm run format:check
+npm run format
 npm run build
 cargo check --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path src-tauri/Cargo.toml

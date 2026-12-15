@@ -1,0 +1,7 @@
+dist/
+dist-ssr/
+public/
+src-tauri/target/
+src-tauri/gen/
+.husky/_/
+package-lock.json

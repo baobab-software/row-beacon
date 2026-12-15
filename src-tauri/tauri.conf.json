@@ -13,8 +13,18 @@
     "windows": [
       {
         "title": "RowBeacon",
-        "width": 800,
-        "height": 600
+        "width": 1120,
+        "height": 700,
+        "minWidth": 400,
+        "minHeight": 320,
+        "decorations": false,
+        "resizable": true,
+        "minimizable": true,
+        "maximizable": true,
+        "closable": true,
+        "center": true,
+        "theme": "Dark",
+        "backgroundColor": "#0D1117"
       }
     ],
     "security": {

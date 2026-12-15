@@ -1,0 +1,83 @@
+@import "tailwindcss";
+@import "@fontsource/inter/latin-400.css";
+@import "@fontsource/inter/latin-600.css";
+
+@theme {
+  --color-background: #0d1117;
+  --color-surface: #161b22;
+  --color-primary: #34d399;
+  --color-accent: #10b981;
+  --color-foreground: #f8fafc;
+  --color-muted-foreground: #94a3b8;
+  --color-inactive-indicator: #475569;
+  --color-border: #21262d;
+  --color-workspace-background: #080f0f;
+  --color-workspace-panel: #0c1716;
+  --color-workspace-card: #10201d;
+  --color-workspace-elevated: #142823;
+  --color-workspace-border: #20352e;
+  --color-workspace-accent: #a3e765;
+  --color-workspace-on-accent: #14210e;
+  --color-workspace-emerald: #34d399;
+  --color-workspace-text: #f8fafc;
+  --color-workspace-secondary: #b5c2be;
+  --color-workspace-muted: #84948e;
+  --color-workspace-success: #22c55e;
+  --color-workspace-warning: #f59e0b;
+  --color-workspace-destructive: #ef4444;
+  --color-toolbar-background: #091412;
+  --color-toolbar-glass: rgb(255 255 255 / 0.055);
+  --color-toolbar-border: rgb(224 255 246 / 0.14);
+  --color-toolbar-text: #f1f5f4;
+  --color-toolbar-secondary: #a5b5b2;
+  --color-toolbar-glow: rgb(45 177 119 / 0.25);
+  --color-toolbar-teal: rgb(21 118 135 / 0.16);
+  --color-toolbar-edge: rgb(63 221 157 / 0.33);
+  --color-toolbar-green: #a3e96b;
+  --color-toolbar-green-end: #72e44d;
+  --color-toolbar-close: #ff5f57;
+  --color-toolbar-minimize: #febc2e;
+  --color-toolbar-maximize: #28c840;
+  --font-sans: Inter, ui-sans-serif, system-ui, sans-serif;
+  --animate-loading-dot: loading-dot 1.5s ease-in-out infinite;
+
+  @keyframes loading-dot {
+    0%,
+    43%,
+    100% {
+      background-color: var(--color-inactive-indicator);
+      opacity: 0.85;
+    }
+
+    18%,
+    25% {
+      background-color: var(--color-primary);
+      opacity: 1;
+    }
+  }
+}
+
+@layer theme {
+  [data-workspace-theme="light"] {
+    --color-toolbar-background: #edf5ef;
+    --color-toolbar-glass: rgb(255 255 255 / 0.47);
+    --color-toolbar-border: rgb(8 72 54 / 0.18);
+    --color-toolbar-text: #182d25;
+    --color-toolbar-secondary: #405a53;
+    --color-toolbar-glow: rgb(48 179 124 / 0.15);
+    --color-toolbar-teal: rgb(35 144 158 / 0.1);
+    --color-toolbar-edge: rgb(43 160 119 / 0.19);
+    --color-workspace-background: #e8f0ec;
+    --color-workspace-panel: #f8fbf9;
+    --color-workspace-card: #f0f6f2;
+    --color-workspace-elevated: #e3efe8;
+    --color-workspace-border: #c7d9cf;
+    --color-workspace-emerald: #087855;
+    --color-workspace-text: #14241d;
+    --color-workspace-secondary: #3e5549;
+    --color-workspace-muted: #526b5e;
+    --color-workspace-success: #15803d;
+    --color-workspace-warning: #9a5806;
+    --color-workspace-destructive: #b91c1c;
+  }
+}
