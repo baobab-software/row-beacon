@@ -11,7 +11,14 @@ import {
   Table2,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import {
   controlFocus,
   NewConnectionButton,
@@ -30,6 +37,14 @@ import { ResultTable } from "../database/ResultTable";
 import { databaseService, operationMessage } from "../database/service";
 import type { DatabaseObject, QueryOutput } from "../database/types";
 import { useCatalog } from "../database/useCatalog";
+import {
+  OBJECTS_PANEL_DEFAULT_WIDTH,
+  OBJECTS_PANEL_MAX_WIDTH,
+  OBJECTS_PANEL_MIN_WIDTH,
+  clampObjectsPanelWidth,
+  readObjectsPanelWidth,
+  storeObjectsPanelWidth,
+} from "./objectPanelLayout";
 
 const objectKey = (object: DatabaseObject) =>
   JSON.stringify([object.schema, object.name]);
@@ -263,6 +278,21 @@ export default function DataExplorerPage() {
   const [version, setVersion] = useState(0);
   const connectionInput = useRef<HTMLSelectElement>(null);
   const objectSearch = useRef<HTMLInputElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const resizeDrag = useRef<
+    | {
+        pointerId: number;
+        startX: number;
+        startWidth: number;
+      }
+    | undefined
+  >(undefined);
+  const [objectsWidth, setObjectsWidth] = useState(readObjectsPanelWidth);
+  const [resizingObjects, setResizingObjects] = useState(false);
+
+  useEffect(() => {
+    storeObjectsPanelWidth(objectsWidth);
+  }, [objectsWidth]);
   const connection = catalog.profile;
   const scopeKey = JSON.stringify([connection?.id, catalog.database]);
   const schema = scope.key === scopeKey ? scope.schema : "";
@@ -334,6 +364,55 @@ export default function DataExplorerPage() {
     return () => window.removeEventListener("keydown", searchObjects);
   }, []);
 
+  function startResizingObjects(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.focus({ preventScroll: true });
+    event.currentTarget.setPointerCapture(event.pointerId);
+    resizeDrag.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: objectsWidth,
+    };
+    setResizingObjects(true);
+  }
+
+  function resizeObjects(event: ReactPointerEvent<HTMLDivElement>) {
+    const drag = resizeDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const containerWidth = gridRef.current?.getBoundingClientRect().width;
+    setObjectsWidth(
+      clampObjectsPanelWidth(
+        drag.startWidth + event.clientX - drag.startX,
+        containerWidth,
+      ),
+    );
+  }
+
+  function stopResizingObjects(event: ReactPointerEvent<HTMLDivElement>) {
+    if (resizeDrag.current?.pointerId !== event.pointerId) return;
+    resizeDrag.current = undefined;
+    setResizingObjects(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  }
+
+  function resizeObjectsWithKeyboard(
+    event: ReactKeyboardEvent<HTMLDivElement>,
+  ) {
+    const step = event.shiftKey ? 48 : 16;
+    const containerWidth = gridRef.current?.getBoundingClientRect().width;
+    let next: number | undefined;
+    if (event.key === "ArrowLeft") next = objectsWidth - step;
+    else if (event.key === "ArrowRight") next = objectsWidth + step;
+    else if (event.key === "Home") next = OBJECTS_PANEL_MIN_WIDTH;
+    else if (event.key === "End") next = OBJECTS_PANEL_MAX_WIDTH;
+    if (next === undefined) return;
+    event.preventDefault();
+    setObjectsWidth(clampObjectsPanelWidth(next, containerWidth));
+  }
+
   const groups = catalog.schemas.filter((name) => !schema || name === schema);
   const found = search.trim().toLowerCase();
   const match = preview?.key === previewKey ? preview : undefined;
@@ -342,6 +421,7 @@ export default function DataExplorerPage() {
     <section
       aria-label="Data Explorer"
       className="flex h-full min-h-0 min-w-0 flex-col gap-3.5"
+      style={{ "--objects-width": `${objectsWidth}px` } as CSSProperties}
     >
       <DatabaseSelectors
         catalog={catalog}
@@ -351,10 +431,15 @@ export default function DataExplorerPage() {
         connectionRef={connectionInput}
       />
       {catalog.error && <Feedback message={catalog.error} error />}
-      <div className="grid min-h-0 grow gap-2.5 @min-[43rem]:grid-cols-[minmax(11rem,1fr)_minmax(0,3.15fr)] @min-[43rem]:grid-rows-[minmax(0,1fr)]">
+      <div
+        ref={gridRef}
+        className={`flex min-h-0 grow flex-col gap-2.5 @min-[43rem]:flex-row @min-[43rem]:gap-0 ${
+          resizingObjects ? "select-none" : ""
+        }`}
+      >
         <aside
           aria-label="Database objects"
-          className={`flex min-h-0 flex-col p-2.5 ${workspacePanel}`}
+          className={`flex min-h-0 w-full flex-col p-2.5 @min-[43rem]:w-[var(--objects-width)] @min-[43rem]:max-w-[calc(100%_-_20rem)] @min-[43rem]:min-w-[11.25rem] @min-[43rem]:shrink-0 ${workspacePanel}`}
         >
           <h2 className="rounded-lg border border-workspace-emerald/30 bg-workspace-emerald/10 px-2.5 py-2 text-xs font-semibold text-workspace-emerald">
             Objects
@@ -458,7 +543,35 @@ export default function DataExplorerPage() {
           )}
         </aside>
 
-        <div className={`flex flex-col ${workspacePanel}`}>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize database objects panel"
+          aria-valuemin={OBJECTS_PANEL_MIN_WIDTH}
+          aria-valuemax={OBJECTS_PANEL_MAX_WIDTH}
+          aria-valuenow={Math.round(objectsWidth)}
+          tabIndex={0}
+          onPointerDown={startResizingObjects}
+          onPointerMove={resizeObjects}
+          onPointerUp={stopResizingObjects}
+          onPointerCancel={stopResizingObjects}
+          onKeyDown={resizeObjectsWithKeyboard}
+          onDoubleClick={() => setObjectsWidth(OBJECTS_PANEL_DEFAULT_WIDTH)}
+          className={`group hidden w-3 shrink-0 cursor-col-resize touch-none items-center justify-center rounded-full outline-none @min-[43rem]:flex ${controlFocus}`}
+        >
+          <span
+            aria-hidden="true"
+            className={`h-10 w-1 rounded-full transition-colors group-focus-visible:bg-workspace-emerald ${
+              resizingObjects
+                ? "bg-workspace-emerald"
+                : "bg-workspace-border group-hover:bg-workspace-emerald/70"
+            }`}
+          />
+        </div>
+
+        <div
+          className={`flex min-h-0 min-w-0 flex-1 flex-col ${workspacePanel}`}
+        >
           <div className="flex items-center gap-2 border-b border-workspace-border px-3">
             <span className="flex min-w-0 items-center gap-2 border-b-2 border-workspace-emerald px-1.5 py-2.5 text-xs font-semibold">
               <Table2 size={16} className="shrink-0 text-workspace-emerald" />
