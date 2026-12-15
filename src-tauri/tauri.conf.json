@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "row-beacon",
+  "productName": "RowBeacon",
   "version": "0.1.0",
   "identifier": "com.baobab-software.row-beacon",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "row-beacon",
+        "title": "RowBeacon",
         "width": 800,
         "height": 600
       }
@@ -30,6 +30,8 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "publisher": "Baobab Software",
+    "shortDescription": "Your SQL workspace, simplified."
   }
 }

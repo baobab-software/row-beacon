@@ -1,0 +1,3 @@
+# Contributing to RowBeacon
+
+Contributions are welcome. Discuss significant changes in an issue first, fork the repository, create a focused branch, and open a pull request describing the changes and tests. Follow the README setup instructions. Run `npm run build`, Rust formatting, checks and tests. Use isolated test databases and never commit credentials or production records. Contributions must be compatible with GPL-3.0-only; retain third-party notices and disclose new dependencies and assets. By submitting contributions you agree to license your contributions under the project license. Only submit material you have the right to license.

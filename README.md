@@ -8,6 +8,8 @@ A local-first desktop SQL client for connecting to databases, exploring data, an
 
 Windows · macOS · Linux (target platforms)
 
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE) [![Desktop builds](https://github.com/baobab-software/row-beacon/actions/workflows/build-desktop.yml/badge.svg)](https://github.com/baobab-software/row-beacon/actions/workflows/build-desktop.yml)
+
 [Releases](https://github.com/baobab-software/row-beacon/releases) · [Report a bug](https://github.com/baobab-software/row-beacon/issues) · [Request a feature](https://github.com/baobab-software/row-beacon/issues/new)
 
 </div>
@@ -71,7 +73,7 @@ These safeguards must be implemented and tested before relying on RowBeacon with
 
 ## Download
 
-Desktop packages are intended for Windows, macOS, and Linux.
+Desktop packages are intended for Windows (EXE/MSI, x64), Linux (DEB/RPM/AppImage, x64), and macOS (DMG, Apple Silicon and Intel). The [desktop build workflow](.github/workflows/build-desktop.yml) builds installers on pushes to main, pull requests, manual runs, and version tags. Version tags matching the application version create a draft GitHub release after successful builds, including a source archive and SHA-256 checksums. Builds are unsigned until signing is configured.
 
 Follow the [GitHub releases page](https://github.com/baobab-software/row-beacon/releases) for published builds. In the meantime, developers can run the project from source.
 
@@ -130,7 +132,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ## Contributing
 
-Feedback, bug reports, and feature suggestions are welcome.
+Feedback, bug reports, and feature suggestions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md), and [ATTRIBUTIONS.md](ATTRIBUTIONS.md).
 
 To propose a code change:
 
@@ -149,7 +151,7 @@ More detailed user and developer documentation will be added as the application 
 
 ## License
 
-A project license has not yet been established in the default branch. Public repository access does not itself grant permission to redistribute or reuse the code.
+RowBeacon is free and open-source software licensed under the GNU General Public License v3.0 only (SPDX: GPL-3.0-only). See [LICENSE](LICENSE) for the full terms. Copyright © 2026 Baobab Software for its own contributions; third-party components retain their respective licenses. All planned first-party features are intended to remain open source.
 
 ## Acknowledgements
 
