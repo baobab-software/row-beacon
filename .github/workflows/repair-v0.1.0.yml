@@ -1,0 +1,100 @@
+name: Repair v0.1.0 release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/repair-v0.1.0.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: repair-rowbeacon-v0.1.0
+  cancel-in-progress: false
+
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    if: github.repository == 'iamkabelomoobi/row-beacon'
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Consolidate verified release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, urllib.request, urllib.parse
+
+          repo = os.environ['GITHUB_REPOSITORY']
+          base = f'https://api.github.com/repos/{repo}'
+          token = os.environ['GH_TOKEN']
+          published_id = 482958676
+          draft_id = 482972429
+          directory = pathlib.Path('release-assets')
+          directory.mkdir(exist_ok=True)
+
+          def request(url, accept='application/vnd.github+json', data=None, content_type=None):
+              headers = {'Authorization': f'Bearer {token}', 'Accept': accept,
+                         'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'RowBeacon-release-repair'}
+              if content_type:
+                  headers['Content-Type'] = content_type
+              # Prevent Authorization from following redirects to asset storage.
+              class SafeRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self, req, fp, code, msg, headers, newurl):
+                      redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+                      if redirected and urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(req.full_url).hostname:
+                          redirected.remove_header('Authorization')
+                      return redirected
+              opener = urllib.request.build_opener(SafeRedirect())
+              with opener.open(urllib.request.Request(url, data=data, headers=headers), timeout=180) as response:
+                  return response.read()
+
+          def release(release_id):
+              return json.loads(request(f'{base}/releases/{release_id}'))
+
+          public = release(published_id)
+          draft = release(draft_id)
+          assert public['tag_name'] == draft['tag_name'] == 'v0.1.0'
+          assert not public['draft'] and draft['draft'] and not public.get('immutable')
+
+          expected = {
+              'LICENSE', 'RowBeacon-0.1.0-1.x86_64.rpm',
+              'RowBeacon-v0.1.0-source.tar.gz', 'RowBeacon_0.1.0_aarch64.dmg',
+              'RowBeacon_0.1.0_amd64.AppImage', 'RowBeacon_0.1.0_amd64.deb',
+              'RowBeacon_0.1.0_x64-setup.exe', 'RowBeacon_0.1.0_x64.dmg',
+              'RowBeacon_0.1.0_x64_en-US.msi'
+          }
+          source = {asset['name']: asset for asset in draft['assets']}
+          existing = {asset['name']: asset for asset in public['assets']}
+          assert expected <= source.keys()
+
+          def digest(data):
+              return 'sha256:' + hashlib.sha256(data).hexdigest()
+
+          for name in sorted(expected):
+              asset = existing.get(name, source[name])
+              data = request(f"{base}/releases/assets/{asset['id']}", 'application/octet-stream')
+              assert len(data) == asset['size'] and digest(data) == asset['digest'], f'Integrity failure: {name}'
+              (directory / name).write_bytes(data)
+              print(f'Verified {name}', flush=True)
+
+          sums = ''.join(f'{digest((directory / name).read_bytes())[7:]}  {name}\n' for name in sorted(expected))
+          (directory / 'SHA256SUMS.txt').write_text(sums)
+          for name in sorted(expected | {'SHA256SUMS.txt'}):
+              data = (directory / name).read_bytes()
+              if name in existing:
+                  assert digest(data) == existing[name]['digest'], f'Existing asset differs: {name}'
+                  continue
+              url = f'https://uploads.github.com/repos/{repo}/releases/{published_id}/assets?' + urllib.parse.urlencode({'name': name})
+              asset = json.loads(request(url, data=data, content_type='application/octet-stream'))
+              assert asset['name'] == name and asset['digest'] == digest(data)
+              print(f'Uploaded {name}', flush=True)
+
+          final = {asset['name']: asset for asset in release(published_id)['assets']}
+          for name in expected | {'SHA256SUMS.txt'}:
+              assert final[name]['digest'] == digest((directory / name).read_bytes())
+          print('Public v0.1.0 release verified: all ten assets present. Draft retained as backup.')
+          PY
