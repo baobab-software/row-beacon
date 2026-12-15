@@ -4,6 +4,7 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, EditorState } from "@codemirror/state";
 import {
   EditorView,
+  drawSelection,
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
@@ -58,6 +59,7 @@ export function SqlInput({
         extensions: [
           lineNumbers(),
           highlightActiveLineGutter(),
+          drawSelection(),
           history(),
           dialect.current.of(sql()),
           syntaxHighlighting(highlight),
@@ -102,7 +104,7 @@ export function SqlInput({
   return (
     <div
       ref={host}
-      className="flex min-h-48 grow flex-col overflow-hidden rounded-xl border border-workspace-border bg-workspace-background focus-within:border-workspace-emerald/60 [&_.cm-editor]:min-h-48 [&_.cm-editor]:flex-1 [&_.cm-editor]:text-sm [&_.cm-editor.cm-focused]:outline-none [&_.cm-scroller]:max-h-[48dvh] [&_.cm-scroller]:flex-1 [&_.cm-content]:px-3 [&_.cm-content]:py-3 [&_.cm-gutters]:!border-workspace-border [&_.cm-gutters]:!bg-workspace-panel [&_.cm-gutters]:!text-workspace-muted [&_.cm-activeLineGutter]:!bg-workspace-elevated [&_.cm-lineNumbers_.cm-gutterElement]:!px-4 [&_.cm-cursor]:!border-workspace-text [&_.cm-placeholder]:!text-workspace-muted"
+      className="flex min-h-48 grow flex-col overflow-hidden rounded-xl border border-workspace-border bg-workspace-background focus-within:border-workspace-emerald/60 [&_.cm-editor]:min-h-48 [&_.cm-editor]:flex-1 [&_.cm-editor]:text-sm [&_.cm-editor.cm-focused]:outline-none [&_.cm-scroller]:max-h-[48dvh] [&_.cm-scroller]:flex-1 [&_.cm-content]:px-3 [&_.cm-content]:py-3 [&_.cm-gutters]:!border-workspace-border [&_.cm-gutters]:!bg-workspace-panel [&_.cm-gutters]:!text-workspace-muted [&_.cm-activeLineGutter]:!bg-workspace-elevated [&_.cm-lineNumbers_.cm-gutterElement]:!px-4 [&_.cm-cursor]:!border-workspace-text [&_.cm-selectionBackground]:!bg-workspace-emerald/25 [&_.cm-placeholder]:!text-workspace-muted"
     />
   );
 }

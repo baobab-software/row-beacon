@@ -23,6 +23,7 @@ import {
 import type { WizardRequest } from "../database/context";
 import {
   emptyConfig,
+  engineAvailable,
   engineOptions,
   engines,
   environmentOptions,
@@ -33,10 +34,10 @@ import {
 import { databaseService, operationMessage } from "../database/service";
 import type {
   ConnectionConfig,
+  ConnectionInput,
   ConnectionProfile,
   Engine,
-  ProfileInput,
-  TlsMode,
+  SslMode,
 } from "../database/types";
 
 const steps = ["Database", "Details", "Test", "Save"] as const;
@@ -47,7 +48,7 @@ interface WizardProps {
   onSaved: (profile: ConnectionProfile, connect: boolean) => Promise<void>;
 }
 
-function initialInput(request: WizardRequest): ProfileInput {
+function initialInput(request: WizardRequest): ConnectionInput {
   if (!("profile" in request))
     return {
       config: emptyConfig(),
@@ -61,6 +62,9 @@ function initialInput(request: WizardRequest): ProfileInput {
     config: { ...profile.config },
     name: mode === "edit" ? profile.name : `${profile.name.slice(0, 95)} copy`,
     environment: profile.environment,
+    color: profile.color ?? undefined,
+    description:
+      mode === "edit" ? (profile.description ?? undefined) : undefined,
     rememberPassword: mode === "edit" ? profile.hasSavedPassword : true,
   };
 }
@@ -82,7 +86,7 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
     request.profile.config.host === config.host &&
     request.profile.config.port === config.port &&
     request.profile.config.username === config.username &&
-    request.profile.config.tls === config.tls;
+    request.profile.config.sslMode === config.sslMode;
 
   function updateConfig(changes: Partial<ConnectionConfig>) {
     setInput((current) => ({
@@ -108,7 +112,7 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
     setStep(next);
   }
 
-  function submittedInput(): ProfileInput {
+  function submittedInput(): ConnectionInput {
     return {
       ...input,
       config: sqlite
@@ -133,8 +137,20 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
     setNotice("");
     const { id, config, password } = submittedInput();
     try {
-      const elapsed = await databaseService.test({ id, config, password });
-      setNotice(`Connection successful · ${elapsed} ms`);
+      const result = await databaseService.test({ id, config, password });
+      if (!result.success) {
+        setError(result.error?.message ?? "The connection test failed.");
+        return;
+      }
+      const details = [
+        result.serverVersion,
+        result.sslStatus ? `SSL ${result.sslStatus}` : undefined,
+      ].filter(Boolean);
+      setNotice(
+        `Connection successful · ${result.connectionLatencyMs} ms${
+          details.length ? ` · ${details.join(" · ")}` : ""
+        }`,
+      );
     } catch (failure) {
       setError(operationMessage(failure, "The connection test failed."));
     } finally {
@@ -160,22 +176,25 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
     }
   }
 
-  function submit(event: FormEvent) {
+  async function submit(event: FormEvent) {
     event.preventDefault();
     if (url !== undefined) {
       try {
-        setInput(importConnectionUrl(url));
+        setInput(await importConnectionUrl(url));
         setUrl(undefined);
         goTo(1);
-      } catch {
+      } catch (failure) {
         setError(
-          "Enter a valid URL for PostgreSQL, MySQL, MariaDB, SQL Server or a local SQLite file.",
+          operationMessage(
+            failure,
+            "Enter a valid PostgreSQL connection URL (postgresql://…).",
+          ),
         );
       }
     } else if (step < 3) {
       goTo(step + 1);
     } else {
-      void save(false);
+      await save(false);
     }
   }
 
@@ -245,28 +264,48 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                 Choose a database engine
               </legend>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {engineOptions.map((key) => (
-                  <label
-                    key={key}
-                    className={`flex min-h-20 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border px-2 py-2 text-center text-xs font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-workspace-emerald ${config.engine === key ? "border-workspace-emerald bg-workspace-emerald/10" : "border-workspace-border bg-workspace-card hover:bg-workspace-elevated"}`}
-                  >
-                    <input
-                      type="radio"
-                      name="engine"
-                      value={key}
-                      checked={config.engine === key}
-                      onChange={() => chooseEngine(key)}
-                      className="sr-only"
-                    />
-                    <img
-                      src={engines[key].logo}
-                      alt=""
-                      className="size-7 object-contain"
-                    />
-                    {engines[key].label}
-                  </label>
-                ))}
+                {engineOptions.map((key) => {
+                  const available = engineAvailable(key);
+                  return (
+                    <label
+                      key={key}
+                      aria-disabled={!available}
+                      className={`flex min-h-20 flex-col items-center justify-center gap-2 rounded-xl border px-2 py-2 text-center text-xs font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-workspace-emerald ${
+                        !available
+                          ? "cursor-not-allowed border-workspace-border bg-workspace-card opacity-50"
+                          : config.engine === key
+                            ? "cursor-pointer border-workspace-emerald bg-workspace-emerald/10"
+                            : "cursor-pointer border-workspace-border bg-workspace-card hover:bg-workspace-elevated"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="engine"
+                        value={key}
+                        disabled={!available}
+                        checked={config.engine === key}
+                        onChange={() => chooseEngine(key)}
+                        className="sr-only"
+                      />
+                      <img
+                        src={engines[key].logo}
+                        alt=""
+                        className="size-7 object-contain"
+                      />
+                      {engines[key].label}
+                      {!available && (
+                        <span className="text-[10px] font-medium text-workspace-muted">
+                          Coming soon
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
               </div>
+              <p className="mt-3 text-xs text-workspace-secondary">
+                PostgreSQL has a verified adapter in this release. Other engines
+                are visible for planning but cannot be connected yet.
+              </p>
             </fieldset>
           ) : step === 1 ? (
             sqlite ? (
@@ -366,20 +405,35 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                 </div>
                 <Field label="TLS / SSL">
                   <WorkspaceSelect
-                    value={config.tls}
+                    value={config.sslMode}
                     onChange={(event) =>
-                      updateConfig({ tls: event.target.value as TlsMode })
+                      updateConfig({ sslMode: event.target.value as SslMode })
                     }
                   >
-                    <option value="verify">
-                      Verify server certificate and hostname
+                    <option value="verify-full">
+                      Verify certificate and hostname (recommended)
+                    </option>
+                    <option value="verify-ca">
+                      Verify certificate authority only
                     </option>
                     <option value="require">
                       Require encryption without verification
                     </option>
+                    <option value="prefer">Prefer encryption</option>
                     <option value="disable">Disable TLS</option>
                   </WorkspaceSelect>
                 </Field>
+                <label className="flex items-start gap-2 text-xs text-workspace-secondary">
+                  <input
+                    type="checkbox"
+                    checked={config.readOnly}
+                    onChange={(event) =>
+                      updateConfig({ readOnly: event.target.checked })
+                    }
+                    className={`mt-0.5 accent-workspace-emerald ${controlFocus}`}
+                  />
+                  <span>Open this connection in read-only mode.</span>
+                </label>
                 <label className="flex items-start gap-2 text-xs text-workspace-secondary">
                   <input
                     type="checkbox"
@@ -449,7 +503,7 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                     setInput({
                       ...input,
                       environment: event.target
-                        .value as ProfileInput["environment"],
+                        .value as ConnectionInput["environment"],
                     })
                   }
                 >
@@ -459,6 +513,39 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                     </option>
                   ))}
                 </WorkspaceSelect>
+              </Field>
+              <Field label="Description (optional)">
+                <input
+                  maxLength={500}
+                  value={input.description ?? ""}
+                  onChange={(event) =>
+                    setInput({ ...input, description: event.target.value })
+                  }
+                  placeholder="What is this database used for?"
+                  className={fieldControl}
+                />
+              </Field>
+              <Field label="Colour (optional)">
+                <span className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    aria-label="Connection colour"
+                    value={input.color ?? "#10b981"}
+                    onChange={(event) =>
+                      setInput({ ...input, color: event.target.value })
+                    }
+                    className="h-9 w-12 cursor-pointer rounded-lg border border-workspace-border bg-workspace-card"
+                  />
+                  {input.color && (
+                    <button
+                      type="button"
+                      className={secondaryButton}
+                      onClick={() => setInput({ ...input, color: undefined })}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </span>
               </Field>
             </>
           )}

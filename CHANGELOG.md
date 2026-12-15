@@ -1,0 +1,90 @@
+# Changelog
+
+All notable changes to RowBeacon are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.0] - 2026-12-15
+
+### Added
+
+- Local SQLite application database (`rowbeacon.db` under the app data directory)
+  with ordered, versioned migrations, WAL mode, foreign keys and a busy timeout.
+- Relational local schema for workspaces, connections, connection history and
+  scoped settings, including one default workspace and best-effort import of
+  legacy v0.1 profiles (without passwords).
+- Operating-system credential storage with deterministic keyring references
+  (`rowbeacon/<workspace>/<connection>`) so passwords never enter the local
+  database; session-only passwords zeroize in memory.
+- Typed engine adapter layer and capability definitions. PostgreSQL is the first
+  verified adapter with real test/connect, server version, latency, SSL status,
+  TLS modes, bounded connection/query timeouts and sanitized error mapping.
+- Backend-owned live connection sessions with connect, disconnect, active-session
+  and recent-connection queries, plus diagnostic connection history pruned after
+  90 days.
+- Structured application errors (`{ code, message, retryable }`) across Tauri IPC.
+- Staged startup that reports real initialization progress through events.
+- Connection wizard support for URL import, engine availability, TLS mode,
+  timeouts, read-only flag, color and description; connection list supports test,
+  connect/disconnect and session badges.
+- Resizable Objects panel in Data Explorer with pointer drag, keyboard resizing
+  (`Left`/`Right`, `Home`/`End`, double-click reset) and persisted width.
+- Multiple table tabs in Data Explorer with per-tab preview state, switching,
+  closing, refreshing and neighbor activation.
+- PostgreSQL Compose test fixture (`docker-compose.test.yml`,
+  `tests/postgres/init.sql`) with synthetic tables, Rust PostgreSQL integration
+  tests gated by `ROWBEACON_POSTGRES_URL`, storage/repository/validation unit
+  tests, Vitest frontend tests and CI frontend test steps.
+- Restrictive Tauri CSP and narrowed capability permissions.
+- Documentation in `docs/database-foundation.md` and the implementation plan in
+  `docs/database-foundation-plan.md`.
+
+### Changed
+
+- Connection profiles moved from JSON blobs in `workspace/workspace.sqlite` to
+  relational tables, with workspace scoping enforced in SQL.
+- Connecting to a database now opens Data Explorer instead of the SQL editor.
+- Startup no longer uses the artificial three-second splash delay.
+- Errors are returned as sanitized structured errors instead of raw driver
+  strings.
+- The Data Explorer Objects list fills the panel height and scrolls internally
+  instead of stopping mid-panel.
+- Application version bumped to 0.2.0.
+
+### Fixed
+
+- SQL editor caret is visible and blinks again by enabling CodeMirror drawn
+  selection and cursor rendering.
+- Saved connection deletion tolerates missing keyring entries.
+- Legacy import runs once instead of on every startup.
+- Query execution honors the configured query timeout.
+
+### Security
+
+- Passwords are stored only in the operating-system credential store; only
+  credential references live in SQLite. The in-memory credential store is
+  restricted to tests and the `test-credentials` feature.
+- Connection URLs are parsed in the backend; only PostgreSQL schemes are
+  accepted, passwords are returned separately and unsupported security query
+  parameters are rejected.
+- Raw driver errors are never forwarded to the webview.
+
+## [0.1.0] - 2026-12-15
+
+### Added
+
+- Initial desktop preview built with Tauri 2, React and TypeScript.
+- Branded desktop workspace shell with header, sidebar, theme control, overview
+  and connection management UI.
+- SQL editor powered by CodeMirror with per-engine syntax highlighting and a
+  bounded results table.
+- Data Explorer with connection/database/schema selectors, object listing and
+  table previews with filter, sort, column visibility and CSV export.
+- Local interface screens for query history, saved queries, import/export and
+  settings.
+- Cross-platform desktop build workflow, GPL-3.0 license, contribution
+  guidelines and security policy.
+
+[0.2.0]: https://github.com/baobab-software/row-beacon/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/baobab-software/row-beacon/releases/tag/v0.1.0

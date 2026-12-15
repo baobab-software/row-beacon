@@ -88,11 +88,16 @@ export function WorkspacePage({
 
   async function openConnection(
     id: string,
-    page: "/sql-editor" | "/data-explorer" = "/sql-editor",
+    page: "/sql-editor" | "/data-explorer" = "/data-explorer",
   ) {
     await databaseService.open(id);
     selectConnection(id);
     window.location.hash = workspaceHref(page);
+    await refresh();
+  }
+
+  async function disconnectConnection(id: string) {
+    await databaseService.disconnect(id);
     await refresh();
   }
 
@@ -126,11 +131,14 @@ export function WorkspacePage({
     <DatabaseContext.Provider
       value={{
         profiles: data.connections,
+        workspace: data.workspace,
+        sessions: data.activeSessions,
         activeId,
         selectConnection,
         showWizard,
         refresh,
         openConnection,
+        disconnectConnection,
       }}
     >
       <AppShell
