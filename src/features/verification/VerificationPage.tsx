@@ -33,6 +33,8 @@ export default function VerificationPage({
   const workspace = useDatabaseWorkspace();
   const [rules, setRules] = useState<Rule[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
+  const [historyMore, setHistoryMore] = useState(false);
+  const [loadingHistory, setLoadingHistory] = useState(false);
   const [suites, setSuites] = useState<Suite[]>([]);
   const [cases, setCases] = useState<Investigation[]>([]);
   const [caseId, setCaseId] = useState(investigationId ?? "");
@@ -84,6 +86,7 @@ export default function VerificationPage({
         if (live) {
           setRules(definitions);
           setRuns(history);
+          setHistoryMore(history.length >= 100);
           setSuites(groups);
           setCases(cases);
         }
@@ -97,6 +100,38 @@ export default function VerificationPage({
       live = false;
     };
   }, [investigationId, version, workspace.workspace.id]);
+
+  useEffect(
+    () => () => {
+      interrupted.current = true;
+      const active = operation.current;
+      operation.current = undefined;
+      if (active) void databaseService.stop(active).catch(() => undefined);
+    },
+    [investigationId],
+  );
+
+  async function loadOlderRuns() {
+    if (loadingHistory) return;
+    const last = runs[runs.length - 1];
+    if (!last) return;
+    setLoadingHistory(true);
+    try {
+      const older = await verification.runs(investigationId, {
+        startedAt: last.startedAt,
+        id: last.id,
+      });
+      setRuns((list) => {
+        const seen = new Set(list.map((run) => run.id));
+        return [...list, ...older.filter((run) => !seen.has(run.id))];
+      });
+      setHistoryMore(older.length >= 100);
+    } catch (error) {
+      failure(error);
+    } finally {
+      setLoadingHistory(false);
+    }
+  }
 
   async function execute(ids: string[], suiteId?: string) {
     if (running.current) return;
@@ -412,6 +447,16 @@ export default function VerificationPage({
               </button>
             ))}
           </div>
+          {historyMore && (
+            <button
+              type="button"
+              disabled={loadingHistory}
+              className={`w-fit ${secondaryButton}`}
+              onClick={() => void loadOlderRuns()}
+            >
+              {loadingHistory ? "Loading older runs…" : "Load older runs"}
+            </button>
+          )}
           {current && (
             <article className="grid gap-2 rounded-xl border border-workspace-border bg-workspace-card p-3">
               <h2 className="font-semibold">

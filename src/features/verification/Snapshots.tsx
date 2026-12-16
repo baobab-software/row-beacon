@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { secondaryButton } from "../../components/ui/WorkspaceButtons";
 import {
   Feedback,
@@ -29,6 +29,7 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
   const [baseline, setBaseline] = useState("");
   const [followup, setFollowup] = useState("");
   const [difference, setDifference] = useState<DatasetDifference>();
+  const comparisonToken = useRef(0);
   const [view, setView] = useState<{
     item: SnapshotSummary;
     data: SnapshotData;
@@ -123,6 +124,7 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
           <WorkspaceSelect
             value={baseline}
             onChange={(event) => {
+              comparisonToken.current += 1;
               setBaseline(event.target.value);
               setDifference(undefined);
             }}
@@ -139,6 +141,7 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
           <WorkspaceSelect
             value={followup}
             onChange={(event) => {
+              comparisonToken.current += 1;
               setFollowup(event.target.value);
               setDifference(undefined);
             }}
@@ -159,11 +162,17 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
         disabled={!baseline || !followup || baseline === followup}
         className={`w-fit ${secondaryButton}`}
         onClick={() => {
+          const token = ++comparisonToken.current;
           setError(undefined);
           setDifference(undefined);
-          void snapshots
-            .compare(baseline, followup)
-            .then(setDifference, failure);
+          void snapshots.compare(baseline, followup).then(
+            (result) => {
+              if (comparisonToken.current === token) setDifference(result);
+            },
+            (error) => {
+              if (comparisonToken.current === token) failure(error);
+            },
+          );
         }}
       >
         Compare snapshots
@@ -375,7 +384,8 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
             <button
               type="button"
               className={primaryButton}
-              onClick={() =>
+              onClick={() => {
+                comparisonToken.current += 1;
                 void snapshots.remove(deleting.id).then(
                   () => {
                     if (baseline === deleting.id) setBaseline("");
@@ -388,8 +398,8 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
                     remove(undefined);
                     failure(error);
                   },
-                )
-              }
+                );
+              }}
             >
               Delete snapshot
             </button>

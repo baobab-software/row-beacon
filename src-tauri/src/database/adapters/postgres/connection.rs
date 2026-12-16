@@ -33,7 +33,56 @@ const MAX_DATABASE_POOLS: usize = 8;
 struct CancelEntry {
     pid: i32,
     database: String,
-    cancelled: AtomicBool,
+    delivered: AtomicBool,
+    delivery: Mutex<()>,
+}
+
+async fn classify_cancel(
+    entry: &CancelEntry,
+    cancel_message: &str,
+    timeout_message: &str,
+) -> AppError {
+    // If a cancel attempt is in flight, wait for its outcome before deciding
+    // whether a 57014/socket close came from the user or from timeout.
+    let _delivery = tokio::time::timeout(Duration::from_secs(4), entry.delivery.lock()).await;
+    if entry.delivered.load(Ordering::SeqCst) {
+        AppError::new(ErrorCode::QueryCancelled, cancel_message)
+    } else {
+        AppError::new(ErrorCode::QueryTimeout, timeout_message)
+    }
+}
+
+async fn cancelled_error(
+    entry: &CancelEntry,
+    error: AppError,
+    cancel_message: &str,
+    timeout_message: &str,
+) -> AppError {
+    if error.code != ErrorCode::QueryCancelled {
+        return error;
+    }
+    classify_cancel(entry, cancel_message, timeout_message).await
+}
+
+async fn timeout_error(
+    entry: &CancelEntry,
+    cancel_message: &str,
+    timeout_message: &str,
+) -> AppError {
+    classify_cancel(entry, cancel_message, timeout_message).await
+}
+
+async fn finish_outcome<T>(
+    entry: &CancelEntry,
+    outcome: Result<AppResult<T>, tokio::time::error::Elapsed>,
+    cancel_message: &str,
+    timeout_message: &str,
+) -> AppResult<T> {
+    match outcome {
+        Err(_) => Err(timeout_error(entry, cancel_message, timeout_message).await),
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(cancelled_error(entry, error, cancel_message, timeout_message).await),
+    }
 }
 
 struct ActiveTransaction {
@@ -175,7 +224,8 @@ impl PostgresConnection {
         let entry = Arc::new(CancelEntry {
             pid,
             database,
-            cancelled: AtomicBool::new(false),
+            delivered: AtomicBool::new(false),
+            delivery: Mutex::new(()),
         });
         tokens.insert(execution_id.to_owned(), Arc::clone(&entry));
         Ok(entry)
@@ -371,28 +421,28 @@ impl PostgresConnection {
         .await;
         self.finish_execution(&request.execution_id).await;
         match outcome {
-            Err(_) => Err(AppError::new(
-                ErrorCode::QueryTimeout,
+            Err(_) => Err(timeout_error(
+                &entry,
+                "The query was cancelled.",
                 "The query exceeded its statement timeout and was cancelled.",
-            )),
+            )
+            .await),
             Ok(Ok(statements)) => Ok(QueryResult::from_statements(
                 request.execution_id.clone(),
                 statements,
                 started.elapsed().as_millis() as u64,
             )),
             Ok(Err(error)) => {
-                if entry.cancelled.load(Ordering::SeqCst) {
-                    Err(AppError::new(
-                        ErrorCode::QueryCancelled,
-                        "The query was cancelled.",
-                    ))
-                } else if let sqlx::Error::Database(db) = &error
+                if let sqlx::Error::Database(db) = &error
                     && db.code().as_deref() == Some("57014")
                 {
-                    Err(AppError::new(
-                        ErrorCode::QueryTimeout,
+                    Err(cancelled_error(
+                        &entry,
+                        AppError::new(ErrorCode::QueryCancelled, "The query was cancelled."),
+                        "The query was cancelled.",
                         "The query exceeded its statement timeout.",
-                    ))
+                    )
+                    .await)
                 } else {
                     Err(errors::query(error))
                 }
@@ -945,22 +995,41 @@ async fn anomaly_status_distribution(
             FROM ONLY {source} s
             WHERE s.{column} IS NOT NULL
             GROUP BY s.{column}
-            ORDER BY n DESC, value
+        ), unexpected AS (
+            SELECT g.value, g.n, g.sample_key
+            FROM grouped g
+            WHERE NOT (g.value = ANY($1::pg_catalog.text[]))
+            ORDER BY g.n DESC, g.value
             LIMIT 100
+        ), expected_counts AS (
+            SELECT e.value, coalesce(g.n, 0) AS n, g.sample_key, e.position
+            FROM pg_catalog.unnest($1::pg_catalog.text[]) WITH ORDINALITY AS e(value, position)
+            LEFT JOIN grouped g ON g.value = e.value
+        ), stats AS (
+            SELECT pg_catalog.count(*) AS evaluated,
+                   pg_catalog.count(*) FILTER (WHERE NOT (g.value = ANY($1::pg_catalog.text[]))) AS unexpected_values
+            FROM grouped g
         )
-        SELECT (SELECT pg_catalog.count(*) FROM ONLY {source} s WHERE s.{column} IS NOT NULL) AS evaluated,
-               (SELECT pg_catalog.count(DISTINCT s.{column}::pg_catalog.text) FROM ONLY {source} s WHERE s.{column} IS NOT NULL) AS distinct_values,
-               coalesce((SELECT pg_catalog.json_agg(pg_catalog.json_build_array(value, n, sample_key) ORDER BY n DESC, value) FROM grouped), '[]'::pg_catalog.json)::pg_catalog.text AS sample"
+        SELECT (SELECT evaluated FROM stats) AS evaluated,
+               (SELECT unexpected_values FROM stats) AS unexpected_values,
+               coalesce((SELECT pg_catalog.json_agg(pg_catalog.json_build_array(
+                    pg_catalog.left(value, 256), n, pg_catalog.left(sample_key, 257),
+                    pg_catalog.length(value) > 256) ORDER BY n DESC, value) FROM unexpected), '[]'::pg_catalog.json)::pg_catalog.text AS sample,
+               coalesce((SELECT pg_catalog.json_agg(pg_catalog.json_build_array(value, n, sample_key) ORDER BY position) FROM expected_counts), '[]'::pg_catalog.json)::pg_catalog.text AS expected_counts"
     );
     let row = sqlx::query(&sql)
+        .bind(expected.clone())
         .fetch_one(&mut **tx)
         .await
         .map_err(errors::query)?;
     let evaluated: i64 = row.try_get("evaluated").map_err(|_| AppError::storage())?;
-    let distinct: i64 = row
-        .try_get("distinct_values")
+    let unexpected_values: i64 = row
+        .try_get("unexpected_values")
         .map_err(|_| AppError::storage())?;
     let sample: String = row.try_get("sample").map_err(|_| AppError::storage())?;
+    let expected_sample: String = row
+        .try_get("expected_counts")
+        .map_err(|_| AppError::storage())?;
     let elapsed = started.elapsed().as_millis() as u64;
     if evaluated < i64::from(spec.minimum_sample) {
         return Ok(AnomalyOutcome::inconclusive(
@@ -972,9 +1041,10 @@ async fn anomaly_status_distribution(
             elapsed,
         ));
     }
-    let groups: Vec<(String, i64, String)> =
+    let unexpected: Vec<(String, i64, Option<String>, bool)> =
         serde_json::from_str(&sample).map_err(|_| AppError::storage())?;
-    let truncated = distinct > 100;
+    let expected_counts: Vec<(String, i64, Option<String>)> =
+        serde_json::from_str(&expected_sample).map_err(|_| AppError::storage())?;
     let column_name = column.trim_matches('"').replace("\"\"", "\"");
     let mut observations = Vec::new();
     let share = |count: i64| {
@@ -984,47 +1054,53 @@ async fn anomaly_status_distribution(
             0.0
         }
     };
-    for (value, count, sample_key) in &groups {
-        if expected.iter().any(|item| item == value) {
-            continue;
-        }
+    for (value, count, sample_key, clipped) in &unexpected {
+        let display = if *clipped {
+            format!("{value}… (truncated)")
+        } else {
+            value.clone()
+        };
         observations.push(AnomalyObservation {
             method: "status_distribution".to_owned(),
             reason: format!(
                 "Status value is not in the configured expected statuses ({}).",
                 expected.join(", ")
             ),
-            observed: format!("{value}: {count} records ({:.2}%)", share(*count)),
+            observed: format!("{display}: {count} records ({:.2}%)", share(*count)),
             expected: format!("one of: {}", expected.join(", ")),
-            record_reference: (sample_key.chars().count() <= 256).then(|| sample_key.clone()),
+            record_reference: sample_key
+                .as_ref()
+                .filter(|key| key.chars().count() <= 256)
+                .cloned(),
             column: Some(column_name.clone()),
         });
     }
+    let mut expected_anomalies = 0i64;
     match minimum_share_percent {
         Some(limit) => {
             let limit = limit.parse::<f64>().unwrap_or(0.0);
-            for value in expected {
-                let (count, sample_key) = groups
-                    .iter()
-                    .find(|(candidate, _, _)| candidate == value)
-                    .map(|(_, count, key)| (*count, Some(key.clone())))
-                    .unwrap_or((0, None));
-                let observed_share = share(count);
+            for (value, count, sample_key) in &expected_counts {
+                let observed_share = share(*count);
                 if observed_share + f64::EPSILON < limit {
+                    expected_anomalies += 1;
                     observations.push(AnomalyObservation {
                         method: "status_distribution".to_owned(),
                         reason: "Expected status share is below the configured minimum.".to_owned(),
                         observed: format!("{value}: {count} records ({observed_share:.2}%)"),
                         expected: format!("{value} at least {limit}% of non-null statuses"),
-                        record_reference: sample_key.filter(|key| key.chars().count() <= 256),
+                        record_reference: sample_key
+                            .as_ref()
+                            .filter(|key| key.chars().count() <= 256)
+                            .cloned(),
                         column: Some(column_name.clone()),
                     });
                 }
             }
         }
         None => {
-            for value in expected {
-                if !groups.iter().any(|(candidate, _, _)| candidate == value) {
+            for (value, count, _) in &expected_counts {
+                if *count == 0 {
+                    expected_anomalies += 1;
                     observations.push(AnomalyObservation {
                         method: "status_distribution".to_owned(),
                         reason: "Configured expected status was not observed.".to_owned(),
@@ -1037,21 +1113,14 @@ async fn anomaly_status_distribution(
             }
         }
     }
-    let total_anomalies = observations.len() as i64;
-    if observations.is_empty() && truncated {
-        return Ok(AnomalyOutcome::inconclusive(
-            evaluated,
-            "More than 100 distinct status values were found; distribution analysis is incomplete.",
-            elapsed,
-        ));
-    }
+    let total_anomalies = unexpected_values + expected_anomalies;
     if observations.is_empty() {
         return Ok(AnomalyOutcome {
             outcome: "no_observations".to_owned(),
             evaluated,
             total_anomalies: 0,
             observations: Vec::new(),
-            truncated,
+            truncated: false,
             note: Some(
                 "Observed status distribution matches the configured expectation.".to_owned(),
             ),
@@ -1061,15 +1130,20 @@ async fn anomaly_status_distribution(
     }
     let observations_truncated = observations.len() > OBSERVATION_LIMIT;
     observations.truncate(OBSERVATION_LIMIT);
-    let truncated = truncated || observations_truncated;
+    let truncated = unexpected_values > 100 || observations_truncated;
     let note = if truncated {
-        if distinct > 100 {
-            Some("Distribution analysis was limited to 100 distinct status values, and observation samples are capped at 50.".to_owned())
-        } else {
-            Some(format!(
-                "Showing at most {OBSERVATION_LIMIT} status observations of {total_anomalies}."
-            ))
+        let mut parts = Vec::new();
+        if unexpected_values > 100 {
+            parts.push(format!(
+                "Sampled 100 of {unexpected_values} unexpected status values."
+            ));
         }
+        if observations_truncated {
+            parts.push(format!(
+                "Showing at most {OBSERVATION_LIMIT} status observations."
+            ));
+        }
+        Some(parts.join(" "))
     } else {
         None
     };
@@ -1277,13 +1351,22 @@ impl DatabaseConnection for PostgresConnection {
             column_types.push(verification_column(&mut tx, table, column, false).await?);
         }
         let key = quote_identifier(&spec.key_column)?;
-        let values = std::iter::once(&spec.key_column)
-            .chain(&spec.columns)
-            .map(|column| {
-                quote_identifier(column).map(|column| format!("left({column}::text,1025)"))
-            })
-            .collect::<AppResult<Vec<_>>>()?
-            .join(",");
+        // Numeric keys match by value, so 1.0 and 1.00 are the same record.
+        let key_value = if key_type == "numeric" {
+            format!("left(pg_catalog.trim_scale({key})::pg_catalog.text,1025)")
+        } else {
+            format!("left({key}::pg_catalog.text,1025)")
+        };
+        let mut values = vec![key_value];
+        values.extend(
+            spec.columns
+                .iter()
+                .map(|column| {
+                    quote_identifier(column).map(|column| format!("left({column}::text,1025)"))
+                })
+                .collect::<AppResult<Vec<_>>>()?,
+        );
+        let values = values.join(",");
         let source = format!(
             "{}.{}",
             quote_identifier(&spec.schema)?,
@@ -1407,13 +1490,13 @@ impl DatabaseConnection for PostgresConnection {
                 elapsed_ms: started.elapsed().as_millis() as u64, sql: plan.sql })
         }).await;
         self.finish_execution(id).await;
-        if entry.cancelled.load(Ordering::SeqCst) {
-            return Err(AppError::new(
-                ErrorCode::QueryCancelled,
-                "Verification cancelled.",
-            ));
-        }
-        execution.map_err(|_| AppError::new(ErrorCode::QueryTimeout, "Verification timed out."))?
+        finish_outcome(
+            &entry,
+            execution,
+            "Verification cancelled.",
+            "Verification timed out.",
+        )
+        .await
     }
 
     async fn comparison_rows(
@@ -1426,70 +1509,93 @@ impl DatabaseConnection for PostgresConnection {
         let pool = self.pool_for(Some(&spec.database)).await?;
         let mut db = pool.acquire().await.map_err(errors::connect)?;
         db.close_on_drop();
-        let mut tx = db
-            .begin_with("BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ")
-            .await
-            .map_err(errors::query)?;
-        sqlx::query("SELECT pg_catalog.set_config('statement_timeout', $1, true), pg_catalog.set_config('lock_timeout', '2s', true), pg_catalog.set_config('search_path', 'pg_catalog', true), pg_catalog.set_config('TimeZone', 'UTC', true), pg_catalog.set_config('DateStyle', 'ISO, YMD', true)")
-            .bind("20000ms")
-            .execute(&mut *tx)
-            .await
-            .map_err(errors::query)?;
-        let table = lock_verification_table(&mut tx, &spec.schema, &spec.table).await?;
-        let key_type = verification_column(&mut tx, table, &spec.key_column, true).await?;
-        let mut column_types = Vec::new();
-        for column in &spec.columns {
-            column_types.push(verification_column(&mut tx, table, column, false).await?);
-        }
-        let key = quote_identifier(&spec.key_column)?;
-        let values = std::iter::once(&spec.key_column)
-            .chain(&spec.columns)
-            .map(|column| {
-                quote_identifier(column).map(|column| format!("left({column}::text,1025)"))
-            })
-            .collect::<AppResult<Vec<_>>>()?
-            .join(",");
-        let source = format!(
-            "{}.{}",
-            quote_identifier(&spec.schema)?,
-            quote_identifier(&spec.table)?
-        );
-        let key_filter = if spec.key_filter.is_some() {
-            format!(" WHERE {key} = $1::pg_catalog.text::pg_catalog.{key_type}")
-        } else {
-            String::new()
-        };
-        let sql = format!(
-            "SELECT ARRAY[{values}] FROM ONLY {source}{key_filter} ORDER BY {key} LIMIT {}",
-            MAX_ROWS + 1
-        );
-        let mut query = sqlx::query_scalar(&sql);
-        if let Some(value) = &spec.key_filter {
-            query = query.bind(value);
-        }
-        let mut rows: Vec<Vec<Option<String>>> =
-            query.fetch_all(&mut *tx).await.map_err(errors::query)?;
-        let _ = tx.rollback().await;
-        let mut truncated = rows.len() > MAX_ROWS;
-        rows.truncate(MAX_ROWS);
-        rows.retain(|row| {
-            let keep = row.first().is_some_and(Option::is_some)
-                && row
-                    .iter()
-                    .flatten()
-                    .all(|cell| cell.chars().count() <= 1024);
-            if !keep {
-                truncated = true;
+        let outcome = tokio::time::timeout(Duration::from_secs(21), async {
+            let mut tx = db
+                .begin_with("BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ")
+                .await
+                .map_err(errors::query)?;
+            sqlx::query("SELECT pg_catalog.set_config('statement_timeout', $1, true), pg_catalog.set_config('lock_timeout', '2s', true), pg_catalog.set_config('search_path', 'pg_catalog', true), pg_catalog.set_config('TimeZone', 'UTC', true), pg_catalog.set_config('DateStyle', 'ISO, YMD', true)")
+                .bind("20000ms")
+                .execute(&mut *tx)
+                .await
+                .map_err(errors::query)?;
+            let table = lock_verification_table(&mut tx, &spec.schema, &spec.table).await?;
+            let key_type = verification_column(&mut tx, table, &spec.key_column, true).await?;
+            let mut column_types = Vec::new();
+            for column in &spec.columns {
+                column_types.push(verification_column(&mut tx, table, column, false).await?);
             }
-            keep
-        });
-        let _ = MAX_KEY_CHARS;
-        Ok(DatasetRows {
-            key_type,
-            column_types,
-            rows,
-            truncated,
+            let key = quote_identifier(&spec.key_column)?;
+            // Numeric keys match by value, so 1.0 and 1.00 are the same record.
+            let key_value = if key_type == "numeric" {
+                format!("left(pg_catalog.trim_scale({key})::pg_catalog.text,1025)")
+            } else {
+                format!("left({key}::pg_catalog.text,1025)")
+            };
+            let mut values = vec![key_value];
+            values.extend(
+                spec.columns
+                    .iter()
+                    .map(|column| {
+                        quote_identifier(column)
+                            .map(|column| format!("left({column}::text,1025)"))
+                    })
+                    .collect::<AppResult<Vec<_>>>()?,
+            );
+            let values = values.join(",");
+            let source = format!(
+                "{}.{}",
+                quote_identifier(&spec.schema)?,
+                quote_identifier(&spec.table)?
+            );
+            let key_filter = if spec.key_filter.is_some() {
+                format!(" WHERE {key} = $1::pg_catalog.text::pg_catalog.{key_type}")
+            } else {
+                String::new()
+            };
+            let sql = format!(
+                "SELECT ARRAY[{values}] FROM ONLY {source}{key_filter} ORDER BY {key} LIMIT {}",
+                MAX_ROWS + 1
+            );
+            let mut query = sqlx::query_scalar(&sql);
+            if let Some(value) = &spec.key_filter {
+                query = query.bind(value);
+            }
+            let mut rows: Vec<Vec<Option<String>>> =
+                query.fetch_all(&mut *tx).await.map_err(errors::query)?;
+            let _ = tx.rollback().await;
+            let mut truncated = rows.len() > MAX_ROWS;
+            rows.truncate(MAX_ROWS);
+            rows.retain(|row| {
+                let keep = row.first().is_some_and(Option::is_some)
+                    && row
+                        .iter()
+                        .flatten()
+                        .all(|cell| cell.chars().count() <= 1024);
+                if !keep {
+                    truncated = true;
+                }
+                keep
+            });
+            let _ = MAX_KEY_CHARS;
+            Ok::<_, AppError>(DatasetRows {
+                key_type,
+                column_types,
+                rows,
+                truncated,
+            })
         })
+        .await;
+        match outcome {
+            Ok(result) => result,
+            Err(_) => {
+                drop(db);
+                Err(AppError::new(
+                    ErrorCode::QueryTimeout,
+                    "Dataset capture timed out.",
+                ))
+            }
+        }
     }
 
     async fn detect_anomalies(
@@ -1548,16 +1654,22 @@ impl DatabaseConnection for PostgresConnection {
             },
         )
         .await;
-        let _ = tx.rollback().await;
         self.finish_execution(id).await;
-        if entry.cancelled.load(Ordering::SeqCst) {
-            return Err(AppError::new(
-                ErrorCode::QueryCancelled,
-                "Anomaly detection cancelled.",
-            ));
+        // Rollback is network I/O on the same backend. Bound cleanup so a
+        // stalled socket cannot hold the command open after its deadline.
+        let cleanup = tokio::time::timeout(Duration::from_secs(2), tx.rollback()).await;
+        if cleanup.is_err() {
+            // close_on_drop discards this backend instead of returning it to
+            // the pool with an unknown transaction state.
+            drop(db);
         }
-        execution
-            .map_err(|_| AppError::new(ErrorCode::QueryTimeout, "Anomaly detection timed out."))?
+        finish_outcome(
+            &entry,
+            execution,
+            "Anomaly detection cancelled.",
+            "Anomaly detection timed out.",
+        )
+        .await
     }
 
     async fn check_investigation_role(&self) -> AppResult<()> {
@@ -1613,17 +1725,20 @@ impl DatabaseConnection for PostgresConnection {
     }
 
     async fn cancel(&self, execution_id: &str) -> AppResult<bool> {
-        let tokens = self.tokens.lock().await;
-        let Some(entry) = tokens.get(execution_id) else {
-            return Ok(false);
+        let entry = {
+            let tokens = self.tokens.lock().await;
+            let Some(entry) = tokens.get(execution_id) else {
+                return Ok(false);
+            };
+            Arc::clone(entry)
         };
-        entry.cancelled.store(true, Ordering::SeqCst);
+        let _delivery = entry.delivery.lock().await;
         let mut options = options(&self.config, &self.password, Some(&entry.database));
         // A separate login can cancel a backend owned by this same role.
         options = options.application_name("RowBeacon cancellation");
         let timeout =
             Duration::from_millis(u64::from(self.config.connection_timeout_ms).min(3_000));
-        tokio::time::timeout(timeout, async {
+        let delivered = tokio::time::timeout(timeout, async {
             let mut connection = options.connect().await.map_err(errors::connect)?;
             sqlx::query_scalar("SELECT pg_catalog.pg_cancel_backend($1)")
                 .bind(entry.pid)
@@ -1637,7 +1752,11 @@ impl DatabaseConnection for PostgresConnection {
                 ErrorCode::ConnectionTimeout,
                 "The database did not acknowledge cancellation in time.",
             )
-        })?
+        })??;
+        if delivered {
+            entry.delivered.store(true, Ordering::SeqCst);
+        }
+        Ok(delivered)
     }
 
     async fn begin_transaction(&self, database: Option<&str>) -> AppResult<TransactionStatus> {

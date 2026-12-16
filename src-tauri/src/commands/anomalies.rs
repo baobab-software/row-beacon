@@ -49,12 +49,20 @@ pub async fn anomaly_delete(
 pub async fn anomaly_runs(
     state: State<'_, AppState>,
     investigation_id: Option<String>,
+    before_started_at: Option<String>,
+    before_id: Option<String>,
 ) -> AppResult<Vec<AnomalyRun>> {
     let (services, workspace) = context(&state).await?;
+    let before = match (before_started_at.as_deref(), before_id.as_deref()) {
+        (Some(started_at), Some(id)) => Some((started_at, id)),
+        (None, None) => None,
+        _ => return Err(AppError::validation("Provide a complete run cursor.")),
+    };
     anomalies::runs(
         services.storage.pool(),
         &workspace,
         investigation_id.as_deref(),
+        before,
     )
     .await
 }
@@ -114,15 +122,12 @@ pub async fn anomaly_run(
         }
         return anomalies::run(pool, &workspace, &execution_id).await;
     }
+    let guard = jobs.register_pending(&execution_id, workspace.clone())?;
     let connection = services
         .connections
         .live_connection(&workspace, &spec.connection_id)
         .await?;
-    let guard = jobs.register(
-        &execution_id,
-        workspace.clone(),
-        std::sync::Arc::clone(&connection),
-    )?;
+    jobs.attach_connection(&execution_id, std::sync::Arc::clone(&connection))?;
     anomalies::start_run(
         pool,
         &workspace,
@@ -132,7 +137,14 @@ pub async fn anomaly_run(
         investigation_id.as_deref(),
     )
     .await?;
-    let result = connection.detect_anomalies(&execution_id, &spec).await;
+    let result = if guard.cancellation_requested() {
+        Err(AppError::new(
+            ErrorCode::QueryCancelled,
+            "Anomaly detection cancelled.",
+        ))
+    } else {
+        connection.detect_anomalies(&execution_id, &spec).await
+    };
     drop(guard);
     match result {
         Ok(outcome) => {

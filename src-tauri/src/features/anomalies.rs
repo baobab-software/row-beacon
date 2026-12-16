@@ -224,6 +224,7 @@ pub fn validate(spec: &AnomalySpec) -> AppResult<()> {
             maximum_changed_percent,
             ..
         } => {
+            required_identifier(&spec.key_column, "a key column")?;
             if uuid::Uuid::parse_str(baseline_snapshot_id).is_err()
                 || uuid::Uuid::parse_str(followup_snapshot_id).is_err()
                 || baseline_snapshot_id == followup_snapshot_id
@@ -459,6 +460,7 @@ pub async fn runs(
     pool: &SqlitePool,
     workspace: &str,
     investigation: Option<&str>,
+    before: Option<(&str, &str)>,
 ) -> AppResult<Vec<AnomalyRun>> {
     let cutoff = (chrono::Utc::now() - chrono::Duration::minutes(STALE_RUN_MINUTES))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -469,12 +471,18 @@ pub async fn runs(
         .execute(pool)
         .await
         .map_err(|_| AppError::storage())?;
+    let before_started_at = before.map(|cursor| cursor.0);
+    let before_id = before.map(|cursor| cursor.1);
     sqlx::query(&format!(
-        "{RUN_SELECT} WHERE workspace_id=? AND (? IS NULL OR investigation_id=?) ORDER BY started_at DESC,id LIMIT 100"
+        "{RUN_SELECT} WHERE workspace_id=? AND ( ? IS NULL OR investigation_id=? ) AND ( ? IS NULL OR started_at < ? OR ( started_at = ? AND id < ? ) ) ORDER BY started_at DESC,id DESC LIMIT 100"
     ))
     .bind(workspace)
     .bind(investigation)
     .bind(investigation)
+    .bind(before_started_at)
+    .bind(before_started_at)
+    .bind(before_started_at)
+    .bind(before_id)
     .fetch_all(pool)
     .await
     .map_err(|_| AppError::storage())?
@@ -726,6 +734,31 @@ pub async fn detect_snapshot_change(
             "Compare complete snapshots only; capture a narrower selection.",
         ));
     }
+    if old_spec.connection_id != spec.connection_id
+        || old_spec.database != spec.database
+        || old_spec.schema != spec.schema
+        || old_spec.table != spec.table
+        || new_spec.connection_id != spec.connection_id
+        || new_spec.database != spec.database
+        || new_spec.schema != spec.schema
+        || new_spec.table != spec.table
+        || spec.key_column.as_deref() != Some(old_spec.key_column.as_str())
+    {
+        return Err(AppError::validation(
+            "Snapshots must use the same source connection, database, schema, table and key as the anomaly definition.",
+        ));
+    }
+    if old_spec.connection_id != new_spec.connection_id
+        || old_spec.database != new_spec.database
+        || old_spec.schema != new_spec.schema
+        || old_spec.table != new_spec.table
+        || old_spec.key_column != new_spec.key_column
+        || old_spec.key_filter != new_spec.key_filter
+    {
+        return Err(AppError::validation(
+            "Snapshots must share the same source, key column and record key filter.",
+        ));
+    }
     if old_spec.columns != new_spec.columns {
         return Err(AppError::validation(
             "Snapshots must capture matching ordered columns.",
@@ -754,6 +787,7 @@ pub async fn detect_snapshot_change(
             "Snapshots must have matching column types.",
         ));
     }
+    let old_key_type = old.key_type.clone();
     let map =
         |data: verification::SnapshotData| -> AppResult<BTreeMap<String, Vec<Option<String>>>> {
             let mut records = BTreeMap::new();
@@ -762,6 +796,7 @@ pub async fn detect_snapshot_change(
                     return Err(AppError::storage());
                 }
                 let key = row.remove(0).ok_or_else(AppError::storage)?;
+                let key = crate::features::comparison::canonical_key(&old_key_type, key);
                 if records.insert(key, row).is_some() {
                     return Err(AppError::validation(
                         "Snapshot keys are not unique; reliable matching is not possible.",
@@ -1025,7 +1060,7 @@ pub(crate) mod tests {
             .unwrap();
         storage.close().await;
         let reopened = crate::storage::Storage::open(&path).await.unwrap();
-        let runs = runs(reopened.pool(), workspace, None).await.unwrap();
+        let runs = runs(reopened.pool(), workspace, None, None).await.unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].spec, definition);
         assert_eq!(runs[0].result.as_ref().unwrap().observations.len(), 1);

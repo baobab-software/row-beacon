@@ -314,6 +314,27 @@ pub async fn resolve_snapshot(
     })
 }
 
+/// Canonicalizes a captured key for matching. Numeric keys are matched by
+/// value, matching PostgreSQL's `trim_scale` (so `1.0` and `1.00` both match
+/// `1`), including for previously stored snapshots. Text keys are unchanged.
+pub fn canonical_key(key_type: &str, key: String) -> String {
+    if key_type != "numeric" || !key.contains('.') {
+        return key;
+    }
+    if !key
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'+' | b'-'))
+    {
+        return key;
+    }
+    let trimmed = key.trim_end_matches('0');
+    let trimmed = trimmed.strip_suffix('.').unwrap_or(trimmed);
+    if trimmed.is_empty() || matches!(trimmed, "-" | "+" | "-0" | "+0" | "0") {
+        return "0".to_owned();
+    }
+    trimmed.to_owned()
+}
+
 pub fn compare_resolved(
     options: &ComparisonOptions,
     baseline: ResolvedCapture,
@@ -380,6 +401,7 @@ pub fn compare_resolved(
             let key = row[0]
                 .clone()
                 .ok_or_else(|| AppError::validation("Comparison keys must not be NULL."))?;
+            let key = canonical_key(&baseline.rows.key_type, key);
             if key.chars().count() > MAX_KEY_CHARS {
                 return Err(AppError::validation(
                     "Comparison keys must be at most 256 characters.",
@@ -630,6 +652,40 @@ mod tests {
                 truncated: false,
             },
         }
+    }
+
+    #[test]
+    fn canonicalizes_numeric_keys_by_value_only() {
+        assert_eq!(canonical_key("numeric", "1.0".to_owned()), "1");
+        assert_eq!(canonical_key("numeric", "1.00".to_owned()), "1");
+        assert_eq!(canonical_key("numeric", "1.2300".to_owned()), "1.23");
+        assert_eq!(canonical_key("numeric", "100".to_owned()), "100");
+        assert_eq!(canonical_key("numeric", "-0.00".to_owned()), "0");
+        assert_eq!(canonical_key("numeric", "0.00".to_owned()), "0");
+        assert_eq!(canonical_key("text", "1.00".to_owned()), "1.00");
+        assert_eq!(canonical_key("int8", "1.0".to_owned()), "1.0");
+    }
+
+    #[test]
+    fn matches_numeric_keys_regardless_of_display_scale() {
+        let value = |text: &str| Some(text.to_owned());
+        let mut baseline = capture(vec![vec![value("1.0"), value("Ada")]], vec!["name"]);
+        baseline.rows.key_type = "numeric".to_owned();
+        let mut followup = capture(vec![vec![value("1.00"), value("Ada")]], vec!["name"]);
+        followup.rows.key_type = "numeric".to_owned();
+        let report = compare_resolved(
+            &ComparisonOptions {
+                ignore_columns: vec![],
+                normalization: "exact".to_owned(),
+            },
+            baseline,
+            followup,
+        )
+        .unwrap();
+        assert!(report.added.is_empty());
+        assert!(report.missing.is_empty());
+        assert!(report.changed.is_empty());
+        assert_eq!(report.unchanged, 1);
     }
 
     #[test]

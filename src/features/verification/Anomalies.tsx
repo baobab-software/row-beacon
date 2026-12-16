@@ -51,6 +51,8 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
   const workspace = useDatabaseWorkspace();
   const [definitions, setDefinitions] = useState<AnomalyDefinition[]>([]);
   const [runs, setRuns] = useState<AnomalyRun[]>([]);
+  const [runsMore, setRunsMore] = useState(false);
+  const [loadingRuns, setLoadingRuns] = useState(false);
   const [cases, setCases] = useState<Investigation[]>([]);
   const [items, setItems] = useState<SnapshotSummary[]>([]);
   const [selected, select] = useState<AnomalyRun>();
@@ -70,6 +72,7 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
   const [version, update] = useState(0);
   const running = useRef(false);
   const execution = useRef<string | undefined>(undefined);
+  const interrupted = useRef(false);
   const current = runs.find((item) => item.id === selected?.id) ?? selected;
   const available = workspace.profiles.filter(
     ({ config }) => config.engine === "postgresql" && config.readOnly,
@@ -98,6 +101,7 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
         if (live) {
           setDefinitions(definitions);
           setRuns(runs);
+          setRunsMore(runs.length >= 100);
           setCases(cases);
           setItems(items);
         }
@@ -114,9 +118,42 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
     };
   }, [investigationId, version, workspace.workspace.id]);
 
+  useEffect(
+    () => () => {
+      interrupted.current = true;
+      const active = execution.current;
+      execution.current = undefined;
+      if (active) void databaseService.stop(active).catch(() => undefined);
+    },
+    [investigationId],
+  );
+
+  async function loadOlderRuns() {
+    if (loadingRuns) return;
+    const last = runs[runs.length - 1];
+    if (!last) return;
+    setLoadingRuns(true);
+    try {
+      const older = await anomalies.runs(investigationId, {
+        startedAt: last.startedAt,
+        id: last.id,
+      });
+      setRuns((list) => {
+        const seen = new Set(list.map((run) => run.id));
+        return [...list, ...older.filter((run) => !seen.has(run.id))];
+      });
+      setRunsMore(older.length >= 100);
+    } catch (error) {
+      failure(error);
+    } finally {
+      setLoadingRuns(false);
+    }
+  }
+
   async function execute(definition: AnomalyDefinition) {
     if (running.current) return;
     running.current = true;
+    interrupted.current = false;
     setError(undefined);
     setNotice(undefined);
     const id = crypto.randomUUID();
@@ -132,6 +169,7 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
         await databaseService.open(definition.spec.connectionId);
         await workspace.refresh();
       }
+      if (interrupted.current) return;
       const result = await anomalies.run(
         definition.id,
         id,
@@ -278,6 +316,16 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
           </button>
         ))}
       </div>
+      {runsMore && (
+        <button
+          type="button"
+          disabled={loadingRuns}
+          className={`w-fit ${secondaryButton}`}
+          onClick={() => void loadOlderRuns()}
+        >
+          {loadingRuns ? "Loading older runs…" : "Load older runs"}
+        </button>
+      )}
       {current && (
         <article className="grid gap-2 rounded-xl border border-workspace-border bg-workspace-card p-3">
           <h3 className="font-semibold">{current.spec.name}</h3>
@@ -473,9 +521,34 @@ function AnomalyForm({
   const spec = definition?.spec;
   const [connection, setConnection] = useState(spec?.connectionId ?? "");
   const [database, setDatabase] = useState(spec?.database ?? "");
+  const [schema, setSchema] = useState(spec?.schema ?? "public");
+  const [table, setTable] = useState(spec?.table ?? "");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const method = spec?.method;
+  const [baselineSnapshotId, setBaselineSnapshotId] = useState(
+    method?.kind === "snapshot_change" ? method.baselineSnapshotId : "",
+  );
+  const [followupSnapshotId, setFollowupSnapshotId] = useState(
+    method?.kind === "snapshot_change" ? method.followupSnapshotId : "",
+  );
+  const availableSnapshots = snapshots.filter(
+    (item) =>
+      (!connection || item.source.connectionId === connection) &&
+      (!database || item.source.database === database) &&
+      (!schema || item.source.schema === schema) &&
+      (!table || item.source.table === table),
+  );
+  const selectedBaseline = availableSnapshots.some(
+    (item) => item.id === baselineSnapshotId,
+  )
+    ? baselineSnapshotId
+    : "";
+  const selectedFollowup = availableSnapshots.some(
+    (item) => item.id === followupSnapshotId,
+  )
+    ? followupSnapshotId
+    : "";
 
   return (
     <WorkspaceDialog
@@ -622,7 +695,8 @@ function AnomalyForm({
             <input
               required
               name="schema"
-              defaultValue={spec?.schema ?? "public"}
+              value={schema}
+              onChange={(event) => setSchema(event.target.value)}
               className={fieldControl}
             />
           </Field>
@@ -630,7 +704,8 @@ function AnomalyForm({
             <input
               required
               name="table"
-              defaultValue={spec?.table ?? ""}
+              value={table}
+              onChange={(event) => setTable(event.target.value)}
               className={fieldControl}
             />
           </Field>
@@ -777,14 +852,13 @@ function AnomalyForm({
               <Field label="Baseline snapshot">
                 <WorkspaceSelect
                   name="baselineSnapshotId"
-                  defaultValue={
-                    method?.kind === "snapshot_change"
-                      ? method.baselineSnapshotId
-                      : ""
+                  value={selectedBaseline}
+                  onChange={(event) =>
+                    setBaselineSnapshotId(event.target.value)
                   }
                 >
                   <option value="">Choose a snapshot</option>
-                  {snapshots.map((item) => (
+                  {availableSnapshots.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.source.name}
                     </option>
@@ -794,14 +868,13 @@ function AnomalyForm({
               <Field label="Follow-up snapshot">
                 <WorkspaceSelect
                   name="followupSnapshotId"
-                  defaultValue={
-                    method?.kind === "snapshot_change"
-                      ? method.followupSnapshotId
-                      : ""
+                  value={selectedFollowup}
+                  onChange={(event) =>
+                    setFollowupSnapshotId(event.target.value)
                   }
                 >
                   <option value="">Choose a snapshot</option>
-                  {snapshots.map((item) => (
+                  {availableSnapshots.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.source.name}
                     </option>

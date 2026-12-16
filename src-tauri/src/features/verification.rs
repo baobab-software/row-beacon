@@ -429,14 +429,24 @@ pub async fn runs(
     pool: &SqlitePool,
     workspace: &str,
     investigation: Option<&str>,
+    before: Option<(&str, &str)>,
 ) -> AppResult<Vec<Run>> {
     let cutoff = (chrono::Utc::now() - chrono::Duration::minutes(10))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     sqlx::query("UPDATE verification_runs SET status='failed',finished_at=?,error='Verification ended without a completed result.'
         WHERE workspace_id=? AND status='running' AND started_at < ?")
         .bind(timestamp()).bind(workspace).bind(cutoff).execute(pool).await.map_err(|_| AppError::storage())?;
-    sqlx::query(&format!("{RUN_SELECT} WHERE runs.workspace_id=? AND (? IS NULL OR runs.investigation_id=?) ORDER BY runs.started_at DESC,runs.id LIMIT 100"))
-        .bind(workspace).bind(investigation).bind(investigation).fetch_all(pool).await.map_err(|_| AppError::storage())?.into_iter().map(run_row).collect()
+    let before_started_at = before.map(|cursor| cursor.0);
+    let before_id = before.map(|cursor| cursor.1);
+    sqlx::query(&format!("{RUN_SELECT} WHERE runs.workspace_id=? AND ( ? IS NULL OR runs.investigation_id=? ) AND ( ? IS NULL OR runs.started_at < ? OR ( runs.started_at = ? AND runs.id < ? ) ) ORDER BY runs.started_at DESC,runs.id DESC LIMIT 100"))
+        .bind(workspace)
+        .bind(investigation)
+        .bind(investigation)
+        .bind(before_started_at)
+        .bind(before_started_at)
+        .bind(before_started_at)
+        .bind(before_id)
+        .fetch_all(pool).await.map_err(|_| AppError::storage())?.into_iter().map(run_row).collect()
 }
 
 pub async fn run(pool: &SqlitePool, workspace: &str, id: &str) -> AppResult<Run> {
@@ -465,6 +475,23 @@ pub async fn start(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| AppError::storage())?;
+    if let Some(case) = investigation {
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM investigations WHERE id=? AND workspace_id=? AND connection_id=? AND status<>'archived')",
+        )
+        .bind(case)
+        .bind(workspace)
+        .bind(&rule.config.connection_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| AppError::storage())?;
+        if !allowed {
+            tx.rollback().await.map_err(|_| AppError::storage())?;
+            return Err(AppError::validation(
+                "Choose an active investigation using this connection.",
+            ));
+        }
+    }
     let count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM verification_runs WHERE workspace_id=?")
             .bind(workspace)
@@ -664,6 +691,23 @@ pub async fn save_snapshot(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| AppError::storage())?;
+    if let Some(case) = investigation {
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM investigations WHERE id=? AND workspace_id=? AND connection_id=? AND status<>'archived')",
+        )
+        .bind(case)
+        .bind(workspace)
+        .bind(&spec.connection_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| AppError::storage())?;
+        if !allowed {
+            tx.rollback().await.map_err(|_| AppError::storage())?;
+            return Err(AppError::validation(
+                "Choose an active investigation using this connection.",
+            ));
+        }
+    }
     let (count, used): (i64, i64) = sqlx::query_as("SELECT count(*),coalesce(sum(length(CAST(payload AS BLOB))),0) FROM verification_snapshots WHERE workspace_id=?")
         .bind(workspace).fetch_one(&mut *tx).await.map_err(|_| AppError::storage())?;
     if count >= 50 || used + payload.len() as i64 > 16 * 1024 * 1024 || payload.len() > 1048576 {

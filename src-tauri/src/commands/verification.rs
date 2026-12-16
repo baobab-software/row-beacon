@@ -81,12 +81,20 @@ pub async fn verification_save_suite(state: State<'_, AppState>, suite: Suite) -
 pub async fn verification_runs(
     state: State<'_, AppState>,
     investigation_id: Option<String>,
+    before_started_at: Option<String>,
+    before_id: Option<String>,
 ) -> AppResult<Vec<Run>> {
     let (services, workspace) = context(&state).await?;
+    let before = match (before_started_at.as_deref(), before_id.as_deref()) {
+        (Some(started_at), Some(id)) => Some((started_at, id)),
+        (None, None) => None,
+        _ => return Err(AppError::validation("Provide a complete run cursor.")),
+    };
     verification::runs(
         services.storage.pool(),
         &workspace,
         investigation_id.as_deref(),
+        before,
     )
     .await
 }
@@ -104,6 +112,7 @@ pub async fn verification_run(
         return Err(AppError::validation("Invalid execution ID."));
     }
     let (services, workspace) = context(&state).await?;
+    let guard = jobs.register_pending(&execution_id, workspace.clone())?;
     let pool = services.storage.pool();
     let rule = verification::rule(pool, &workspace, &rule_id).await?;
     if !rule.enabled || rule.archived {
@@ -129,7 +138,7 @@ pub async fn verification_run(
         .connections
         .live_connection(&workspace, &rule.config.connection_id)
         .await?;
-    let guard = jobs.register(&execution_id, workspace.clone(), Arc::clone(&connection))?;
+    jobs.attach_connection(&execution_id, Arc::clone(&connection))?;
     verification::start(
         pool,
         &workspace,
@@ -139,7 +148,14 @@ pub async fn verification_run(
         suite_id.as_deref(),
     )
     .await?;
-    let result = connection.verify_rule(&execution_id, &rule.config).await;
+    let result = if guard.cancellation_requested() {
+        Err(AppError::new(
+            ErrorCode::QueryCancelled,
+            "Verification cancelled.",
+        ))
+    } else {
+        connection.verify_rule(&execution_id, &rule.config).await
+    };
     drop(guard);
     match result {
         Ok(data) => {
@@ -467,20 +483,27 @@ pub async fn verification_compare_snapshots(
     let (new_spec, new) = verification::snapshot(pool, &workspace, &followup).await?;
     if old.truncated
         || new.truncated
+        || old_spec.connection_id != new_spec.connection_id
+        || old_spec.database != new_spec.database
+        || old_spec.schema != new_spec.schema
+        || old_spec.table != new_spec.table
+        || old_spec.key_column != new_spec.key_column
         || old_spec.columns != new_spec.columns
         || old_spec.key_filter != new_spec.key_filter
         || old.key_type != new.key_type
         || old.column_types != new.column_types
     {
         return Err(AppError::validation(
-            "Compare complete snapshots with matching key types and ordered column mappings.",
+            "Compare complete snapshots from the same source, key, key filter and ordered column mappings.",
         ));
     }
+    let old_key_type = old.key_type.clone();
     let mapping = |rows: verification::SnapshotData| -> AppResult<std::collections::BTreeMap<String, Vec<Option<String>>>> {
         let mut map = std::collections::BTreeMap::new();
         for mut row in rows.rows {
             if row.len() != old_spec.columns.len() + 1 { return Err(AppError::storage()); }
             let key = row.remove(0).ok_or_else(AppError::storage)?;
+            let key = comparison::canonical_key(&old_key_type, key);
             if map.insert(key, row).is_some() { return Err(AppError::validation("Snapshot keys are not uniquely represented.")); }
         }
         Ok(map)

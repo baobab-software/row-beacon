@@ -108,8 +108,15 @@ export const verification = {
   suites: () => invoke<Suite[]>("verification_suites"),
   saveSuite: (suite: Suite) =>
     invoke<void>("verification_save_suite", { suite }),
-  runs: (investigationId?: string) =>
-    invoke<Run[]>("verification_runs", { investigationId }),
+  runs: (
+    investigationId?: string,
+    cursor?: { startedAt: string; id: string },
+  ) =>
+    invoke<Run[]>("verification_runs", {
+      investigationId,
+      beforeStartedAt: cursor?.startedAt,
+      beforeId: cursor?.id,
+    }),
   run: (
     ruleId: string,
     executionId: string,
@@ -255,8 +262,15 @@ export const anomalies = {
     invoke<AnomalyDefinition>("anomaly_save", { id, spec }),
   remove: (id: string) =>
     invoke<void>("anomaly_delete", { id, confirmed: true }),
-  runs: (investigationId?: string) =>
-    invoke<AnomalyRun[]>("anomaly_runs", { investigationId }),
+  runs: (
+    investigationId?: string,
+    cursor?: { startedAt: string; id: string },
+  ) =>
+    invoke<AnomalyRun[]>("anomaly_runs", {
+      investigationId,
+      beforeStartedAt: cursor?.startedAt,
+      beforeId: cursor?.id,
+    }),
   run: (anomalyId: string, executionId: string, investigationId?: string) =>
     invoke<AnomalyRun>("anomaly_run", {
       anomalyId,

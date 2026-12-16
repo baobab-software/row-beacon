@@ -51,7 +51,7 @@ Open **Dataset compare** for richer comparison. Each side can be a live PostgreS
 
 Choose a single non-null unique key column and ordered compared columns (excluding the key). Matching requires the same key type and compatible column types. An ignore list skips selected columns when detecting changes. Value comparison supports `exact`, `trimmed` (trims surrounding whitespace), and `case_insensitive` (trims and lowercases). Results report added, missing, changed and unchanged records, record the capture times, normalization and ignored columns, and include the caveat that each source was read independently at potentially different times. Persisted comparison history is workspace-scoped, bounded to 200 records, and compacted to at most 20 sample keys per category in stored results; the immediate result view can show up to 50 samples. Deleting comparisons removes local metadata only.
 
-The **Snapshots** tab also keeps the original exact snapshot-to-snapshot compare for two complete local captures with matching ordered columns, key types and column filters.
+The **Snapshots** tab also keeps the original exact snapshot-to-snapshot compare for two complete local captures from the same read-only profile, database, schema, table, key column and record key filter with matching ordered column mappings. Snapshot-change anomalies likewise reject captures from another source or effective filter, and the two captures must match the anomaly definition's source profile, database, schema, table and configured key so evidence from another connection cannot be linked.
 
 ## Synthetic examples
 
