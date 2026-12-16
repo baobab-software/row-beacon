@@ -51,6 +51,8 @@ pub trait DatabaseConnection: Send + Sync {
     async fn close(&self) -> AppResult<()>;
 
     async fn execute(&self, request: QueryRequest) -> AppResult<QueryResult>;
+    async fn check_investigation_role(&self) -> AppResult<()>;
+    async fn execute_investigation(&self, request: QueryRequest) -> AppResult<QueryResult>;
     /// Cancel one specific execution on this connection. Returns false when
     /// the execution is no longer running.
     async fn cancel(&self, execution_id: &str) -> AppResult<bool>;

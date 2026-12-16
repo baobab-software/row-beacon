@@ -1,6 +1,7 @@
 import {
   ArrowDownUp,
   Bookmark,
+  ClipboardList,
   CodeXml,
   Database,
   History,
@@ -28,6 +29,12 @@ export const workspaceRoutes = [
     path: "/data-explorer",
     label: "Data Explorer",
     icon: Table2,
+    group: "Workspace",
+  },
+  {
+    path: "/investigations",
+    label: "Investigations",
+    icon: ClipboardList,
     group: "Workspace",
   },
   {
@@ -65,7 +72,11 @@ function subscribe(onChange: () => void) {
 
 function getRoute(): WorkspaceRoute {
   const hash = window.location.hash.slice(1);
-  const path = hash.startsWith("/settings/") ? "/settings" : hash;
+  const path = hash.startsWith("/settings/")
+    ? "/settings"
+    : hash.startsWith("/investigations/")
+      ? "/investigations"
+      : hash;
   return (
     workspaceRoutes.find((route) => route.path === path) ?? workspaceRoutes[0]
   );

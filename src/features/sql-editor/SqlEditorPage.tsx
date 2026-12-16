@@ -24,7 +24,7 @@ import {
   primaryButton,
   workspacePanel,
   WorkspaceDialog,
-  fieldControl,
+  WorkspaceSelect,
 } from "../../components/ui/WorkspaceControls";
 import { useDatabaseWorkspace } from "../database/context";
 import { DatabaseSelectors } from "../database/DatabaseSelectors";
@@ -83,7 +83,7 @@ export default function SqlEditorPage({
   const [transactionBusy, setTransactionBusy] = useState(false);
   const [maxRows, setMaxRows] = useState(500);
   const [resultSet, setResultSet] = useState<number>();
-  const connectionInput = useRef<HTMLSelectElement>(null);
+  const connectionInput = useRef<HTMLButtonElement>(null);
   const editor = useRef<EditorView>(null);
   const nextTab = useRef(2);
   const activeJobs = useRef(new Set<number>());
@@ -403,8 +403,7 @@ export default function SqlEditorPage({
             <>
               <label className="flex items-center gap-1 text-xs text-workspace-secondary">
                 Row limit
-                <select
-                  className={fieldControl}
+                <WorkspaceSelect
                   value={maxRows}
                   onChange={(event) => setMaxRows(Number(event.target.value))}
                 >
@@ -413,7 +412,7 @@ export default function SqlEditorPage({
                       {limit}
                     </option>
                   ))}
-                </select>
+                </WorkspaceSelect>
               </label>
               {transactionStatus?.active ? (
                 <>
@@ -558,8 +557,7 @@ export default function SqlEditorPage({
             {output && output.statements.length > 1 && (
               <label className="flex items-center gap-2 p-2 text-xs">
                 Statement
-                <select
-                  className={fieldControl}
+                <WorkspaceSelect
                   value={resultSet ?? ""}
                   onChange={(event) =>
                     setResultSet(
@@ -575,7 +573,7 @@ export default function SqlEditorPage({
                       {item.index + 1}. {item.command}
                     </option>
                   ))}
-                </select>
+                </WorkspaceSelect>
               </label>
             )}
             {result.columns.length > 0 ? (

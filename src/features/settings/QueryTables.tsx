@@ -22,6 +22,7 @@ import {
   fieldControl,
   primaryButton,
   WorkspaceDialog,
+  WorkspaceSelect,
 } from "../../components/ui/WorkspaceControls";
 import { useDatabaseWorkspace } from "../database/context";
 import { databaseService, operationMessage } from "../database/service";
@@ -251,14 +252,13 @@ export function HistoryTable({
     >
       {!preview && (
         <div className="flex flex-wrap gap-2 text-xs">
-          <select
+          <WorkspaceSelect
             aria-label="Filter history by connection"
             value={connection}
             onChange={(event) => {
               setConnection(event.target.value);
               setPage(0);
             }}
-            className={fieldControl}
           >
             <option value="">All connections</option>
             {profiles.map(({ id, name }) => (
@@ -266,7 +266,7 @@ export function HistoryTable({
                 {name}
               </option>
             ))}
-          </select>
+          </WorkspaceSelect>
           <label className="flex items-center gap-1">
             From{" "}
             <input
@@ -808,10 +808,9 @@ function DraftEditor({
           />
         </Field>
         <Field label="Connection">
-          <select
+          <WorkspaceSelect
             name="connectionId"
             defaultValue={draft?.connectionId ?? ""}
-            className={fieldControl}
           >
             <option value="">Unassigned</option>
             {profiles.map((profile) => (
@@ -819,7 +818,7 @@ function DraftEditor({
                 {profile.name}
               </option>
             ))}
-          </select>
+          </WorkspaceSelect>
         </Field>
         <Field label="SQL">
           <textarea

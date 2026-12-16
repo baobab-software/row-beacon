@@ -1,8 +1,8 @@
-import { useEffect, useRef, type ComponentProps, type ReactNode } from "react";
-import { ChevronDown, X, type LucideIcon } from "lucide-react";
+import { useEffect, useRef, type ReactNode } from "react";
+import { X, type LucideIcon } from "lucide-react";
 import { controlFocus, IconButton } from "./WorkspaceButtons";
 
-export const fieldControl = `h-9 min-w-0 rounded-[9px] border border-workspace-border bg-workspace-panel px-2.5 text-[13px] text-workspace-text placeholder:text-workspace-muted disabled:opacity-55 ${controlFocus}`;
+export { fieldControl } from "./WorkspaceButtons";
 export const primaryButton = `inline-flex min-h-9 cursor-pointer items-center justify-center gap-2 rounded-[10px] bg-workspace-accent px-3.5 text-[13px] font-semibold text-workspace-on-accent hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-45 ${controlFocus}`;
 export const workspacePanel =
   "min-w-0 rounded-xl border border-workspace-border bg-workspace-card";
@@ -22,24 +22,7 @@ export function Field({
   );
 }
 
-export function WorkspaceSelect({
-  className,
-  ...props
-}: ComponentProps<"select">) {
-  return (
-    <span className={`relative inline-grid min-w-0 ${className ?? ""}`}>
-      <select
-        {...props}
-        className={`w-full appearance-none pr-8 ${fieldControl}`}
-      />
-      <ChevronDown
-        size={14}
-        aria-hidden="true"
-        className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-workspace-secondary"
-      />
-    </span>
-  );
-}
+export { WorkspaceSelect } from "./WorkspaceSelect";
 
 export function Feedback({
   message,

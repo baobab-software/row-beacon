@@ -30,6 +30,7 @@ import {
   fieldControl,
   primaryButton,
   workspacePanel,
+  WorkspaceSelect,
 } from "../../components/ui/WorkspaceControls";
 import { useDatabaseWorkspace } from "../database/context";
 import { DatabaseSelectors } from "../database/DatabaseSelectors";
@@ -234,10 +235,9 @@ function Preview({
                 <ArrowDownUp size={13} /> Sort
               </summary>
               <div className="absolute top-full right-0 z-20 mt-1 grid w-44 gap-2 rounded-lg border border-workspace-border bg-workspace-elevated p-2">
-                <select
+                <WorkspaceSelect
                   aria-label="Sort preview column"
                   value={sort.column}
-                  className={fieldControl}
                   onChange={(event) => {
                     setSort({ ...sort, column: event.target.value });
                     setOffsets([0]);
@@ -247,7 +247,7 @@ function Preview({
                   {columns.map(({ name }) => (
                     <option key={name}>{name}</option>
                   ))}
-                </select>
+                </WorkspaceSelect>
                 <label className="flex items-center gap-2 text-xs">
                   <input
                     type="checkbox"
@@ -284,30 +284,28 @@ function Preview({
                 setOffsets([0]);
               }}
             >
-              <select
+              <WorkspaceSelect
                 aria-label="Filter column"
                 value={filterColumn}
                 onChange={(event) => setFilterColumn(event.target.value)}
-                className={fieldControl}
               >
                 <option value="">Choose a column</option>
                 {columns.map(({ name }) => (
                   <option key={name}>{name}</option>
                 ))}
-              </select>
-              <select
+              </WorkspaceSelect>
+              <WorkspaceSelect
                 aria-label="Filter operator"
                 value={operator}
                 onChange={(event) =>
                   setOperator(event.target.value as typeof operator)
                 }
-                className={fieldControl}
               >
                 <option value="contains">Contains</option>
                 <option value="eq">Equals</option>
                 <option value="is_null">Is NULL</option>
                 <option value="is_not_null">Is not NULL</option>
-              </select>
+              </WorkspaceSelect>
               {!operator.startsWith("is_") && (
                 <input
                   type="search"
@@ -400,7 +398,7 @@ export default function DataExplorerPage() {
   const [tabsScope, setTabsScope] = useState("");
   const [activeKey, setActiveKey] = useState("");
   const [search, setSearch] = useState("");
-  const connectionInput = useRef<HTMLSelectElement>(null);
+  const connectionInput = useRef<HTMLButtonElement>(null);
   const objectSearch = useRef<HTMLInputElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const resizeDrag = useRef<

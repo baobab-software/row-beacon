@@ -308,3 +308,56 @@ FROM generate_series(1, 100000) AS rows(id)
 ON CONFLICT (id) DO NOTHING;
 CREATE INDEX IF NOT EXISTS paging_fixture_category_id ON analytics.paging_fixture (category, id);
 ANALYZE analytics.paging_fixture;
+
+CREATE SCHEMA IF NOT EXISTS investigation_demo;
+CREATE TABLE IF NOT EXISTS investigation_demo.order_items (
+    order_id bigint REFERENCES public.orders(id),
+    line_no integer,
+    label text NOT NULL,
+    PRIMARY KEY (order_id, line_no)
+);
+CREATE TABLE IF NOT EXISTS investigation_demo.item_reviews (
+    id bigint PRIMARY KEY,
+    order_id bigint NOT NULL,
+    line_no integer NOT NULL,
+    reviewer_id bigint NOT NULL REFERENCES public.customers(id),
+    FOREIGN KEY (order_id, line_no) REFERENCES investigation_demo.order_items(order_id, line_no)
+);
+CREATE TABLE IF NOT EXISTS investigation_demo.handoffs (
+    id bigint PRIMARY KEY,
+    previous_id bigint REFERENCES investigation_demo.handoffs(id),
+    next_id bigint REFERENCES investigation_demo.handoffs(id)
+);
+CREATE TABLE IF NOT EXISTS investigation_demo.reconciliation (
+    id bigint PRIMARY KEY,
+    customer_id bigint REFERENCES public.customers(id),
+    order_id bigint REFERENCES public.orders(id),
+    payment_reference text NOT NULL,
+    expected_cents integer NOT NULL,
+    recorded_cents integer NOT NULL,
+    occurred_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS investigation_demo.registrations (
+    id bigint PRIMARY KEY,
+    email text NOT NULL UNIQUE,
+    onboarding_completed_at timestamptz
+);
+
+INSERT INTO investigation_demo.order_items
+SELECT id, 1, 'Synthetic order item' FROM public.orders ORDER BY id LIMIT 1
+ON CONFLICT DO NOTHING;
+INSERT INTO investigation_demo.item_reviews
+SELECT 1, i.order_id, i.line_no, o.customer_id
+FROM investigation_demo.order_items i JOIN public.orders o ON o.id = i.order_id ORDER BY i.order_id LIMIT 1
+ON CONFLICT DO NOTHING;
+INSERT INTO investigation_demo.handoffs(id) VALUES(1),(2) ON CONFLICT DO NOTHING;
+UPDATE investigation_demo.handoffs SET previous_id=2,next_id=2 WHERE id=1;
+UPDATE investigation_demo.handoffs SET previous_id=1,next_id=1 WHERE id=2;
+INSERT INTO investigation_demo.reconciliation VALUES
+  (1,(SELECT min(id) FROM public.customers),NULL,'INVESTIGATION-MISSING-ORDER',4200,4200,'2026-01-01T16:30:00+02:00'),
+  (2,(SELECT min(id) FROM public.customers),(SELECT min(id) FROM public.orders),'INVESTIGATION-BALANCE',9000,6000,'2026-01-01T18:00:00+02:00')
+ON CONFLICT DO NOTHING;
+INSERT INTO investigation_demo.registrations VALUES(1,'incomplete@example.test',NULL) ON CONFLICT DO NOTHING;
+
+GRANT USAGE ON SCHEMA investigation_demo TO rowbeacon_readonly;
+GRANT SELECT ON ALL TABLES IN SCHEMA investigation_demo TO rowbeacon_readonly;

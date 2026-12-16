@@ -223,6 +223,8 @@ export interface QueryOutput extends ResultData {
 }
 
 export interface QueryInput {
+  investigationId?: string;
+  investigationQueryName?: string;
   id: string;
   executionId: string;
   database?: string;

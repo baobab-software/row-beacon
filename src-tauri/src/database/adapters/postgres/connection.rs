@@ -554,6 +554,58 @@ impl DatabaseConnection for PostgresConnection {
         .await
     }
 
+    async fn check_investigation_role(&self) -> AppResult<()> {
+        let pool = self.pool_for(None).await?;
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE
+               (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls OR left(rolname, 3) = 'pg_')
+               AND pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER'))",
+        )
+        .fetch_one(&pool)
+        .await
+        .map_err(errors::query)?;
+        if !self.config.read_only || !allowed {
+            return Err(AppError::validation(
+                "Use a read-only profile with a least-privilege PostgreSQL role.",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn execute_investigation(&self, request: QueryRequest) -> AppResult<QueryResult> {
+        request.validate()?;
+        if !self.config.read_only
+            || request.explain
+            || !crate::database::query::is_investigation_query(&request.sql)
+        {
+            return Err(AppError::new(
+                ErrorCode::ReadOnlyConnection,
+                "Run one SELECT statement in an investigation. Use the allowed pg_catalog aggregates for summaries.",
+            ));
+        }
+        let pool = self.pool_for(request.database.as_deref()).await?;
+        let mut connection = pool.acquire().await.map_err(errors::connect)?;
+        connection.close_on_drop();
+        sqlx::query("BEGIN READ ONLY")
+            .execute(&mut *connection)
+            .await
+            .map_err(errors::query)?;
+        let max_rows = request.effective_max_rows().min(500);
+        let timeout = request
+            .timeout_ms
+            .unwrap_or(self.config.query_timeout_ms)
+            .min(30_000);
+        self.run_request(
+            &mut connection,
+            &request,
+            &request.sql,
+            max_rows,
+            timeout,
+            true,
+        )
+        .await
+    }
+
     async fn cancel(&self, execution_id: &str) -> AppResult<bool> {
         let tokens = self.tokens.lock().await;
         let Some(entry) = tokens.get(execution_id) else {

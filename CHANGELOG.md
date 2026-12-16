@@ -5,6 +5,12 @@ All notable changes to RowBeacon are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - Unreleased
+
+- Added the workspace-scoped PostgreSQL investigation lifecycle and migration 0003.
+- Added read-only investigation query execution and metadata, scoped record search, record bookmarks, relationship traversal, and database event timelines.
+- Added plain-text notes, findings with explicit verification and evidence, and a separate application activity history.
+
 ## [0.3.0] - Unreleased
 
 ### Added
