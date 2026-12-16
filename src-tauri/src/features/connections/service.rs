@@ -1,7 +1,7 @@
 use crate::core::errors::{AppError, AppResult, ErrorCode};
 use crate::database::adapter::TestConnectionResult;
 use crate::database::capabilities::EngineDefinition;
-use crate::database::model::{Engine, Target};
+use crate::database::model::Engine;
 use crate::database::registry::EngineRegistry;
 use crate::database::session_manager::{SessionInfo, SessionManager, SessionStatus};
 use crate::features::connections::models::{
@@ -11,7 +11,9 @@ use crate::features::connections::models::{
 use crate::features::connections::{repository, validation};
 use crate::security::credentials::{CredentialManager, credential_reference};
 use crate::storage::Storage;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use zeroize::Zeroizing;
 
 pub struct ConnectionService {
@@ -19,6 +21,7 @@ pub struct ConnectionService {
     credentials: Arc<CredentialManager>,
     registry: Arc<EngineRegistry>,
     sessions: Arc<SessionManager>,
+    profile_locks: Mutex<HashMap<String, Weak<Mutex<()>>>>,
 }
 
 impl ConnectionService {
@@ -33,7 +36,22 @@ impl ConnectionService {
             credentials,
             registry,
             sessions,
+            profile_locks: Mutex::default(),
         }
+    }
+
+    async fn lock_profile(&self, id: &str) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.profile_locks.lock().await;
+            locks.retain(|_, lock| lock.strong_count() > 0);
+            let slot = locks.entry(id.to_owned()).or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let lock = Arc::new(Mutex::new(()));
+                *slot = Arc::downgrade(&lock);
+                lock
+            })
+        };
+        lock.lock_owned().await
     }
 
     pub fn engine_definitions(&self) -> Vec<EngineDefinition> {
@@ -72,6 +90,9 @@ impl ConnectionService {
             return Err(AppError::unsupported_engine());
         }
 
+        if input.environment == crate::database::model::Environment::Production {
+            input.config.read_only = true;
+        }
         let validated = validation::validate_profile(
             &input.name,
             input.environment,
@@ -80,76 +101,70 @@ impl ConnectionService {
             input.description.as_deref(),
         )?;
 
-        let existing = match input.id.clone() {
-            Some(id) => Some(
-                repository::get(self.storage.pool(), workspace_id, &id)
-                    .await
-                    .map_err(|error| {
-                        if error.code == ErrorCode::ConnectionNotFound {
-                            AppError::connection_not_found()
-                        } else {
-                            error
-                        }
-                    })?,
-            ),
-            None => None,
-        };
-
         let id = input
             .id
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let _guard = self.lock_profile(&id).await;
+        let existing = if input.id.is_some() {
+            Some(repository::get(self.storage.pool(), workspace_id, &id).await?)
+        } else {
+            None
+        };
+        if let Some(record) = &existing
+            && (!record.config().same_endpoint(&input.config)
+                || input.password.is_some()
+                || record.credential_ref.is_some() != input.remember_password)
+            && self.sessions.status(&id).await == SessionStatus::Connected
+        {
+            self.disconnect_inner(workspace_id, &id).await?;
+        }
         let reference = credential_reference(workspace_id, &id);
         let existing_ref = existing
             .as_ref()
             .and_then(|record| record.credential_ref.clone());
         let supplied = input.password.take().map(Zeroizing::new);
-        let mut stored_new_secret = false;
-
-        let credential_ref = if input.config.engine == Engine::Sqlite {
-            None
-        } else if let Some(password) = supplied {
-            if password.is_empty() {
-                if existing_ref.is_some() {
-                    self.credentials.delete(&reference).await?;
+        let session_before = self.credentials.session_password(&id).await;
+        let mut credential_ref = existing_ref.clone();
+        let mut new_session = None;
+        let mut replace_session = false;
+        let mut previous_secret = None;
+        let mut stored = false;
+        if input.remember_password {
+            let candidate = supplied.as_ref().or_else(|| {
+                if existing_ref.is_none() {
+                    session_before.as_ref()
+                } else {
+                    None
                 }
-                self.credentials.forget_session(&id).await;
-                None
-            } else if input.remember_password {
-                if !self.credentials.available().await {
-                    return Err(AppError::credential_unavailable());
+            });
+            if let Some(password) = candidate {
+                replace_session = true;
+                if password.is_empty() {
+                    credential_ref = None;
+                } else {
+                    if let Some(reference) = &existing_ref {
+                        match self.credentials.resolve(&id, Some(reference)).await {
+                            Ok(secret) => previous_secret = Some(secret),
+                            Err(error) if error.code == ErrorCode::CredentialNotFound => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    if !self.credentials.available().await {
+                        return Err(AppError::credential_unavailable());
+                    }
+                    self.credentials.store(&reference, password).await?;
+                    credential_ref = Some(reference.clone());
+                    stored = true;
                 }
-                self.credentials.store(&reference, &password).await?;
-                self.credentials.forget_session(&id).await;
-                stored_new_secret = true;
-                Some(reference.clone())
-            } else {
-                if existing_ref.is_some() {
-                    self.credentials.delete(&reference).await?;
-                }
-                self.credentials.remember_for_session(&id, password).await;
-                None
-            }
-        } else if input.remember_password {
-            if existing_ref.is_some() {
-                existing_ref.clone()
-            } else if let Some(password) = self.credentials.session_password(&id).await {
-                if !self.credentials.available().await {
-                    return Err(AppError::credential_unavailable());
-                }
-                self.credentials.store(&reference, &password).await?;
-                self.credentials.forget_session(&id).await;
-                stored_new_secret = true;
-                Some(reference.clone())
-            } else {
-                None
             }
         } else {
-            if existing_ref.is_some() {
-                self.credentials.delete(&reference).await?;
+            credential_ref = None;
+            if let Some(password) = supplied {
+                replace_session = true;
+                new_session = (!password.is_empty()).then_some(password);
             }
-            None
-        };
+        }
 
         let now = chrono::Utc::now().to_rfc3339();
         let configuration_json = if input.config.engine == Engine::Sqlite {
@@ -192,11 +207,33 @@ impl ConnectionService {
             repository::insert(self.storage.pool(), &record).await
         };
 
-        if write.is_err() && stored_new_secret {
-            let _ = self.credentials.delete(&reference).await;
+        if let Err(error) = write {
+            if stored {
+                let restored = if let Some(secret) = previous_secret {
+                    self.credentials.store(&reference, &secret).await
+                } else {
+                    self.credentials.delete(&reference).await
+                };
+                if restored.is_err() {
+                    tracing::warn!("could not restore the credential after a failed profile write");
+                }
+            }
+            return Err(error);
         }
-        write?;
-
+        if let Some(previous) = existing_ref
+            && credential_ref.is_none()
+            && self.credentials.delete(&previous).await.is_err()
+        {
+            tracing::warn!(
+                "could not remove the unused credential from the operating-system store"
+            );
+        }
+        if replace_session {
+            self.credentials.forget_session(&id).await;
+            if let Some(password) = new_session {
+                self.credentials.remember_for_session(&id, password).await;
+            }
+        }
         let status = self.sessions.status(&id).await;
         Ok(record.profile(status))
     }
@@ -220,16 +257,17 @@ impl ConnectionService {
     }
 
     pub async fn delete(&self, workspace_id: &str, id: &str) -> AppResult<()> {
+        let _guard = self.lock_profile(id).await;
         let record = repository::get(self.storage.pool(), workspace_id, id).await?;
         if self.sessions.status(id).await == SessionStatus::Connected {
-            let _ = self.sessions.disconnect(workspace_id, id).await;
+            self.disconnect_inner(workspace_id, id).await?;
         }
-        let _ = repository::close_open_history(self.storage.pool(), id).await;
+        repository::delete(self.storage.pool(), workspace_id, id).await?;
         if let Some(reference) = record.credential_ref {
             let _ = self.credentials.delete(&reference).await;
         }
         self.credentials.forget_session(id).await;
-        repository::delete(self.storage.pool(), workspace_id, id).await
+        Ok(())
     }
 
     pub async fn test(
@@ -259,6 +297,7 @@ impl ConnectionService {
     }
 
     pub async fn connect(&self, workspace_id: &str, id: &str) -> AppResult<SessionInfo> {
+        let _guard = self.lock_profile(id).await;
         let record = repository::get(self.storage.pool(), workspace_id, id).await?;
         let password = self.password_for(&record).await?;
         match self
@@ -296,6 +335,11 @@ impl ConnectionService {
     }
 
     pub async fn disconnect(&self, workspace_id: &str, id: &str) -> AppResult<SessionInfo> {
+        let _guard = self.lock_profile(id).await;
+        self.disconnect_inner(workspace_id, id).await
+    }
+
+    async fn disconnect_inner(&self, workspace_id: &str, id: &str) -> AppResult<SessionInfo> {
         let info = self.sessions.disconnect(workspace_id, id).await?;
         let _ = repository::close_open_history(self.storage.pool(), id).await;
         Ok(info)
@@ -318,19 +362,39 @@ impl ConnectionService {
         repository::recent_history(self.storage.pool(), workspace_id, limit).await
     }
 
-    pub async fn target(
+    pub async fn live_connection(
         &self,
         workspace_id: &str,
         id: &str,
-        database: Option<String>,
-    ) -> AppResult<Target> {
-        let record = repository::get(self.storage.pool(), workspace_id, id).await?;
-        let mut config = record.config();
-        if let Some(database) = database.filter(|database| !database.is_empty()) {
-            config.database = database;
+    ) -> AppResult<Arc<dyn crate::database::adapter::DatabaseConnection>> {
+        self.sessions.connection(workspace_id, id).await
+    }
+
+    pub async fn history_sql(&self, workspace_id: &str, id: &str, sql: &str) -> String {
+        if sql.len() > 4096 {
+            return "[SQL withheld because it exceeds the history text limit]".to_owned();
         }
-        let password = self.password_for(&record).await?;
-        Ok(Target { config, password })
+        let lower = sql.to_ascii_lowercase();
+        if lower.contains("password")
+            || lower.contains("://")
+            || lower.contains("conninfo")
+            || lower.contains("dblink")
+            || lower.contains("user mapping")
+            || lower.contains("create subscription")
+        {
+            return "[SQL withheld because it may contain credentials]".to_owned();
+        }
+        let secret = async {
+            let record = repository::get(self.storage.pool(), workspace_id, id).await?;
+            self.password_for(&record).await
+        }
+        .await;
+        if let Ok(secret) = secret {
+            let safe = crate::security::redaction::redact_secret(sql, &secret.replace("'", "''"));
+            crate::security::redaction::redact_secret(&safe, secret.as_str())
+        } else {
+            "[SQL withheld because credentials could not be checked]".to_owned()
+        }
     }
 
     pub async fn credentials_available(&self) -> bool {
@@ -403,6 +467,43 @@ mod tests {
             password: Some(password),
             remember_password: true,
         }
+    }
+
+    #[tokio::test]
+    async fn making_an_active_profile_production_requires_a_read_only_reconnect() {
+        let Some((config, password)) = target() else {
+            return;
+        };
+        let (_directory, service, workspace) = service().await;
+        let mut edited = input(config, password);
+        let saved = service.save(&workspace, edited.clone()).await.unwrap();
+        service.connect(&workspace, &saved.id).await.unwrap();
+
+        edited.id = Some(saved.id.clone());
+        edited.environment = Environment::Production;
+        edited.password = None;
+        let production = service.save(&workspace, edited).await.unwrap();
+        assert!(production.config.read_only);
+        assert_eq!(production.session_status, SessionStatus::Disconnected);
+        service.connect(&workspace, &saved.id).await.unwrap();
+        let connection = service
+            .live_connection(&workspace, &saved.id)
+            .await
+            .unwrap();
+        let output = connection
+            .execute(crate::database::query::QueryRequest {
+                execution_id: uuid::Uuid::new_v4().to_string(),
+                database: None,
+                schema: None,
+                sql: "SHOW transaction_read_only".to_owned(),
+                explain: false,
+                max_rows: None,
+                timeout_ms: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(output.rows[0][0].to_plain_text().as_deref(), Some("on"));
+        service.disconnect(&workspace, &saved.id).await.unwrap();
     }
 
     #[tokio::test]

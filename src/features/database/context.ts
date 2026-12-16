@@ -13,6 +13,12 @@ interface DatabaseWorkspace {
   selectConnection: (id: string) => void;
   showWizard: (request: WizardRequest) => void;
   refresh: () => Promise<void>;
+  openQuery: (
+    sql: string,
+    connectionId?: string | null,
+    database?: string | null,
+    schema?: string | null,
+  ) => void;
   openConnection: (
     id: string,
     page?: "/sql-editor" | "/data-explorer",

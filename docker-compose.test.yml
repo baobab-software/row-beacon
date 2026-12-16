@@ -9,7 +9,7 @@ services:
       POSTGRES_PASSWORD: rowbeacon_test
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${ROWBEACON_TEST_DB_PORT:-5432}:5432"
     volumes:
       - rowbeacon_pgdata:/var/lib/postgresql/data
       - ./tests/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro

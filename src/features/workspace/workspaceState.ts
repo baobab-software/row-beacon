@@ -17,7 +17,11 @@ export interface WorkspaceState {
   savedQueries: readonly { id: string }[];
 }
 
-export function toWorkspaceState(data: WorkspaceData): WorkspaceState {
+export function toWorkspaceState(
+  data: Omit<WorkspaceData, "queryHistory"> & {
+    queryHistory: WorkspaceState["queryHistory"];
+  },
+): WorkspaceState {
   return {
     name: data.workspace.name,
     connections: data.connections.map(
@@ -30,7 +34,9 @@ export function toWorkspaceState(data: WorkspaceData): WorkspaceState {
         lastUsedAt: lastConnectedAt ?? undefined,
       }),
     ),
-    queryHistory: data.queryHistory,
+    queryHistory:
+      data.queryActivity?.map((executedAt) => ({ executedAt })) ??
+      data.queryHistory,
     savedQueries: [],
   };
 }

@@ -24,6 +24,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::new())
         .manage(RunningQueries::default())
+        .manage(commands::export::Exports::default())
         .setup(|app| {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -36,6 +37,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::startup::initialize_application,
+            commands::preferences::application_preferences,
             commands::startup::get_application_status,
             commands::startup::load_workspace,
             commands::startup::prepare_local_storage,
@@ -67,7 +69,17 @@ pub fn run() {
             commands::query::preview_table,
             commands::query::run_query,
             commands::query::stop_query,
-            commands::query::export_csv,
+            commands::query::list_schemas,
+            commands::query::describe_table,
+            commands::query::list_relationships,
+            commands::query::query_needs_confirmation,
+            commands::query::query_transaction,
+            commands::query::saved_queries,
+            commands::query::query_history_preferences,
+            commands::query::delete_query_history,
+            commands::query::list_query_history,
+            commands::export::export_results,
+            commands::export::cancel_export,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

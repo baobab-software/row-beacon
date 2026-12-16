@@ -1,78 +1,359 @@
-import type { QueryOutput } from "./types";
+import { listen } from "@tauri-apps/api/event";
+import { Copy, Download } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { secondaryButton } from "../../components/ui/WorkspaceButtons";
+import {
+  Feedback,
+  WorkspaceDialog,
+} from "../../components/ui/WorkspaceControls";
+import { databaseService, operationMessage } from "./service";
+import type { DbValue, ResultData } from "./types";
+
+export function cellText(cell: DbValue) {
+  if (cell.kind === "null") return null;
+  if (cell.kind === "binary")
+    return `${cell.previewBase64} · ${cell.byteLength} bytes (Base64 preview)`;
+  return String(cell.value);
+}
+
+const rowHeight = 32;
+const renderedRows = 50;
 
 export function ResultTable({
   result,
   label,
   columns = result.columns.map((_, index) => index),
+  offset = 0,
 }: {
-  result: QueryOutput;
+  result: ResultData;
   label: string;
   columns?: number[];
+  offset?: number;
 }) {
-  if (columns.length === 0)
+  const [start, setStart] = useState(0);
+  const [selected, setSelected] = useState<number[]>([]);
+  const [widths, setWidths] = useState<Record<number, number>>({});
+  const [inspection, inspect] = useState<{ cell: DbValue; column: string }>();
+  const [exportId, setExportId] = useState<string>();
+  const [progress, setProgress] = useState(0);
+  const [notice, setNotice] = useState<{ text: string; error?: boolean }>();
+  const [allColumns, setAllColumns] = useState(false);
+  const exportBusy = useRef(false);
+  const inspectionId = useId();
+
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice({ text: "Cell copied." });
+    } catch {
+      setNotice({ text: "Could not copy to the clipboard.", error: true });
+    }
+  }
+
+  async function exportRows(format: "csv" | "json") {
+    if (exportBusy.current) return;
+    exportBusy.current = true;
+    const id = crypto.randomUUID();
+    setExportId(id);
+    setProgress(0);
+    setNotice(undefined);
+    let unlisten: (() => void) | undefined;
+    try {
+      unlisten = await listen<{ id: string; written: number; total: number }>(
+        "query-export-progress",
+        ({ payload }) => {
+          if (payload.id === id) setProgress(payload.written);
+        },
+      );
+      const fields = allColumns
+        ? result.columns.map((_, index) => index)
+        : columns;
+      const selectedRows = selected.length
+        ? result.rows.filter((_, index) => selected.includes(index))
+        : result.rows;
+      const saved = await databaseService.exportResults({
+        id,
+        format,
+        columns: fields.map((index) => result.columns[index].name),
+        rows: selectedRows.map((row) => fields.map((index) => row[index])),
+      });
+      if (saved) setNotice({ text: "Results exported." });
+    } catch (error) {
+      setNotice({
+        text: operationMessage(error, "Could not export results."),
+        error: true,
+      });
+    } finally {
+      unlisten?.();
+      exportBusy.current = false;
+      setExportId(undefined);
+    }
+  }
+
+  if (!columns.length)
     return (
-      <p className="px-4 py-8 text-center text-sm text-workspace-secondary">
-        No columns to display.
+      <p className="p-6 text-center text-sm text-workspace-secondary">
+        No visible columns.
       </p>
     );
+  const first = Math.min(start, Math.max(0, result.rows.length - 1));
+  const last = Math.min(result.rows.length, first + renderedRows);
+
   return (
-    <div
-      tabIndex={0}
-      className="max-h-[min(50dvh,28rem)] overflow-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-workspace-emerald"
-    >
-      <table
-        aria-label={label}
-        className="w-full border-separate border-spacing-0 text-left text-xs"
-      >
-        <thead className="sticky top-0 bg-workspace-elevated">
-          <tr>
-            <th
-              scope="col"
-              className="w-10 border-b border-workspace-border px-3 py-2 font-normal text-workspace-muted"
+    <>
+      <div className="flex flex-wrap items-center gap-2 border-b border-workspace-border p-2 text-xs">
+        <span className="mr-auto text-workspace-secondary">
+          {selected.length
+            ? `${selected.length} selected`
+            : `${result.rows.length} rows`}
+        </span>
+        <label className="flex items-center gap-1">
+          <input
+            type="checkbox"
+            checked={allColumns}
+            onChange={(event) => setAllColumns(event.target.checked)}
+          />
+          Export all columns
+        </label>
+        {exportId ? (
+          <button
+            type="button"
+            className={secondaryButton}
+            onClick={() =>
+              void databaseService.cancelExport(exportId).catch((error) =>
+                setNotice({
+                  text: operationMessage(error, "Could not cancel export."),
+                  error: true,
+                }),
+              )
+            }
+          >
+            Cancel export · {progress} written
+          </button>
+        ) : (
+          (["csv", "json"] as const).map((format) => (
+            <button
+              type="button"
+              key={format}
+              className={secondaryButton}
+              onClick={() => void exportRows(format)}
             >
-              #
-            </th>
-            {columns.map((index) => (
+              <Download size={13} /> {format.toUpperCase()}
+            </button>
+          ))
+        )}
+      </div>
+      {notice && (
+        <div className="p-2">
+          <Feedback message={notice.text} error={notice.error} />
+        </div>
+      )}
+      <div
+        tabIndex={0}
+        aria-label={label}
+        className="max-h-[min(50dvh,28rem)] overflow-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-workspace-emerald"
+        onScroll={(event) =>
+          setStart(
+            Math.max(
+              0,
+              Math.floor(event.currentTarget.scrollTop / rowHeight) - 5,
+            ),
+          )
+        }
+      >
+        <table
+          aria-label={label}
+          aria-rowcount={result.rows.length + 1}
+          className="min-w-full table-fixed border-separate border-spacing-0 text-left text-xs"
+        >
+          <thead className="sticky top-0 z-10 bg-workspace-elevated">
+            <tr>
               <th
                 scope="col"
-                key={index}
-                className="max-w-85 truncate whitespace-nowrap border-b border-workspace-border px-3 py-2 font-semibold"
-                title={result.columns[index]}
+                className="w-24 border-b border-workspace-border p-2"
               >
-                {result.columns[index]}
+                <input
+                  type="checkbox"
+                  aria-label="Select all loaded rows"
+                  checked={
+                    result.rows.length > 0 &&
+                    selected.length === result.rows.length
+                  }
+                  onChange={(event) =>
+                    setSelected(
+                      event.target.checked
+                        ? result.rows.map((_, index) => index)
+                        : [],
+                    )
+                  }
+                />{" "}
+                #
               </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {result.rows.map((row, index) => (
-            <tr
-              key={index}
-              className="odd:bg-workspace-panel/45 hover:bg-workspace-elevated/65"
-            >
-              <td className="border-b border-workspace-border/60 px-3 py-1.5 text-workspace-muted">
-                {index + 1}
-              </td>
-              {columns.map((column) => (
-                <td
-                  key={column}
-                  className="max-w-85 truncate whitespace-pre border-b border-workspace-border/60 px-3 py-1.5 font-mono"
-                  title={row[column] ?? undefined}
+              {columns.map((index) => (
+                <th
+                  scope="col"
+                  key={index}
+                  style={{
+                    width: widths[index] ?? 160,
+                    minWidth: widths[index] ?? 160,
+                  }}
+                  className="relative border-b border-workspace-border px-3 py-2 font-semibold"
                 >
-                  {row[column] ?? (
-                    <span className="italic text-workspace-muted">NULL</span>
-                  )}
-                </td>
+                  <span
+                    className="block truncate"
+                    title={result.columns[index].typeName}
+                  >
+                    {result.columns[index].name}
+                  </span>
+                  <span
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label={`Resize ${result.columns[index].name}`}
+                    className="absolute inset-y-0 right-0 w-2 cursor-col-resize touch-none hover:bg-workspace-border"
+                    tabIndex={0}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key !== "ArrowLeft" &&
+                        event.key !== "ArrowRight"
+                      )
+                        return;
+                      event.preventDefault();
+                      setWidths((current) => ({
+                        ...current,
+                        [index]: Math.min(
+                          680,
+                          Math.max(
+                            74,
+                            (current[index] ?? 160) +
+                              (event.key === "ArrowRight" ? 16 : -16),
+                          ),
+                        ),
+                      }));
+                    }}
+                    onPointerDown={(event) =>
+                      event.currentTarget.setPointerCapture(event.pointerId)
+                    }
+                    onPointerMove={(event) => {
+                      if (
+                        !event.currentTarget.hasPointerCapture(event.pointerId)
+                      )
+                        return;
+                      const left =
+                        event.currentTarget.parentElement?.getBoundingClientRect()
+                          .left ?? 0;
+                      setWidths((current) => ({
+                        ...current,
+                        [index]: Math.min(
+                          680,
+                          Math.max(74, event.clientX - left),
+                        ),
+                      }));
+                    }}
+                  />
+                </th>
               ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
-      {result.rows.length === 0 && (
-        <p className="p-6 text-center text-sm text-workspace-secondary">
-          No rows returned.
-        </p>
+          </thead>
+          <tbody>
+            {first > 0 && (
+              <tr aria-hidden="true" style={{ height: first * rowHeight }}>
+                <td colSpan={columns.length + 1} />
+              </tr>
+            )}
+            {result.rows.slice(first, last).map((row, position) => {
+              const index = first + position;
+              return (
+                <tr
+                  key={index}
+                  aria-rowindex={index + 2}
+                  className="h-8 odd:bg-workspace-panel/45 hover:bg-workspace-elevated/65"
+                >
+                  <td className="whitespace-nowrap border-b border-workspace-border/60 px-2 text-workspace-muted">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select row ${index + offset + 1}`}
+                      checked={selected.includes(index)}
+                      onChange={(event) =>
+                        setSelected((current) =>
+                          event.target.checked
+                            ? [...current, index]
+                            : current.filter((item) => item !== index),
+                        )
+                      }
+                    />{" "}
+                    {index + offset + 1}
+                  </td>
+                  {columns.map((column) => (
+                    <td
+                      key={column}
+                      className="max-w-0 border-b border-workspace-border/60 px-3 font-mono"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          inspect({
+                            cell: row[column],
+                            column: result.columns[column].name,
+                          })
+                        }
+                        className="block w-full cursor-pointer truncate whitespace-pre text-left"
+                      >
+                        {cellText(row[column]) ?? (
+                          <span className="italic text-workspace-muted">
+                            NULL
+                          </span>
+                        )}
+                      </button>
+                    </td>
+                  ))}
+                </tr>
+              );
+            })}
+            {last < result.rows.length && (
+              <tr
+                aria-hidden="true"
+                style={{ height: (result.rows.length - last) * rowHeight }}
+              >
+                <td colSpan={columns.length + 1} />
+              </tr>
+            )}
+          </tbody>
+        </table>
+        {!result.rows.length && (
+          <p className="p-6 text-center text-sm text-workspace-secondary">
+            No rows returned.
+          </p>
+        )}
+      </div>
+      {inspection && (
+        <WorkspaceDialog
+          title={inspection.column}
+          close={() => inspect(undefined)}
+        >
+          <div className="grid gap-3 p-4">
+            <pre
+              id={inspectionId}
+              className="max-h-84 overflow-auto whitespace-pre-wrap break-all text-xs"
+            >
+              {cellText(inspection.cell) ?? "NULL"}
+            </pre>
+            {inspection.cell.kind === "text" && inspection.cell.truncated && (
+              <p className="text-xs text-workspace-muted">
+                Preview of {inspection.cell.length.toLocaleString()} UTF-8
+                bytes.
+              </p>
+            )}
+            <button
+              type="button"
+              aria-describedby={inspectionId}
+              className={secondaryButton}
+              onClick={() => void copy(cellText(inspection.cell) ?? "NULL")}
+            >
+              <Copy size={14} /> Copy cell
+            </button>
+          </div>
+        </WorkspaceDialog>
       )}
-    </div>
+    </>
   );
 }

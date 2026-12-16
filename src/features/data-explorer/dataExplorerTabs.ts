@@ -1,7 +1,9 @@
 import type { DatabaseObject } from "../database/types";
 
-export function tableTabKey(tab: Pick<DatabaseObject, "schema" | "name">) {
-  return JSON.stringify([tab.schema, tab.name]);
+export function tableTabKey(
+  tab: Pick<DatabaseObject, "schema" | "name" | "id">,
+) {
+  return tab.id ?? JSON.stringify([tab.schema, tab.name]);
 }
 
 export function openTableTab(

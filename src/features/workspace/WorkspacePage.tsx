@@ -1,4 +1,11 @@
-import { lazy, Suspense, useCallback, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { AppShell } from "../../components/layout/AppShell";
 import { secondaryButton } from "../../components/ui/WorkspaceButtons";
 import { Feedback } from "../../components/ui/WorkspaceControls";
@@ -7,6 +14,7 @@ import { DatabaseContext, type WizardRequest } from "../database/context";
 import { databaseService, operationMessage } from "../database/service";
 import type { ConnectionProfile, WorkspaceData } from "../database/types";
 import { OverviewPage } from "../overview/OverviewPage";
+import type { OpenQuery } from "../sql-editor/SqlEditorPage";
 import type { QueryDraft } from "../settings/QueryTables";
 import { useSettingsPreferences } from "../settings/useSettingsPreferences";
 import { getSettingsSection } from "../settings/settingsModel";
@@ -63,6 +71,9 @@ export function WorkspacePage({
     route.path === "/settings" ? getSettingsSection(hash) : undefined;
   const [data, setData] = useState(initial);
   const [drafts, setDrafts] = useState<QueryDraft[]>([]);
+  const [requestedQuery, setRequestedQuery] = useState<OpenQuery>();
+  const savedWrites = useRef(Promise.resolve());
+  const savedRevision = useRef(0);
   const preferences = useSettingsPreferences();
   const [activeId, selectConnection] = useState("");
   const [wizard, showWizard] = useState<WizardRequest>();
@@ -70,7 +81,7 @@ export function WorkspacePage({
   const showEditor = route.path === "/sql-editor";
   const [editorMounted, setEditorMounted] = useState(showEditor);
   if (showEditor && !editorMounted) setEditorMounted(true);
-  const workspace = toWorkspaceState(data);
+  const workspace = { ...toWorkspaceState(data), savedQueries: drafts };
   const refreshRevision = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -85,6 +96,60 @@ export function WorkspacePage({
         );
     }
   }, []);
+
+  useEffect(() => {
+    let live = true;
+    const revision = savedRevision.current;
+    void databaseService.savedQueries().then(
+      (queries) => {
+        if (live && revision === savedRevision.current) setDrafts(queries);
+      },
+      (error) => {
+        if (live)
+          setNotice(operationMessage(error, "Could not load saved queries."));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [data.workspace.id]);
+
+  function saveDrafts(queries: QueryDraft[]) {
+    const revision = ++savedRevision.current;
+    setDrafts(queries);
+    savedWrites.current = savedWrites.current.then(async () => {
+      try {
+        const saved = await databaseService.savedQueries(queries);
+        if (revision === savedRevision.current) setDrafts(saved);
+      } catch (error) {
+        setNotice(operationMessage(error, "Could not save the query library."));
+        if (revision === savedRevision.current) {
+          const saved = await databaseService
+            .savedQueries()
+            .catch(() => undefined);
+          if (saved && revision === savedRevision.current) setDrafts(saved);
+        }
+      }
+    });
+  }
+
+  function openQuery(
+    sql: string,
+    connectionId?: string | null,
+    database?: string | null,
+    schema?: string | null,
+  ) {
+    if (connectionId && data.connections.some(({ id }) => id === connectionId))
+      selectConnection(connectionId);
+    setRequestedQuery({
+      key: crypto.randomUUID(),
+      sql,
+      connectionId,
+      database,
+      schema,
+    });
+    window.location.hash = workspaceHref("/sql-editor");
+  }
 
   async function openConnection(
     id: string,
@@ -135,6 +200,7 @@ export function WorkspacePage({
         sessions: data.activeSessions,
         activeId,
         selectConnection,
+        openQuery,
         showWizard,
         refresh,
         openConnection,
@@ -176,7 +242,7 @@ export function WorkspacePage({
           {route.path === "/connections" && <ConnectionsPage />}
           {editorMounted && (
             <div hidden={!showEditor}>
-              <SqlEditorPage visible={showEditor} />
+              <SqlEditorPage visible={showEditor} openQuery={requestedQuery} />
             </div>
           )}
           {route.path === "/data-explorer" && <DataExplorerPage />}
@@ -195,7 +261,7 @@ export function WorkspacePage({
               </h1>
               <QueryLibrary
                 drafts={drafts}
-                onChange={setDrafts}
+                onChange={saveDrafts}
                 tagsEnabled={preferences.get("query-tags", true)}
                 descriptionsEnabled={preferences.get(
                   "query-descriptions",
@@ -222,7 +288,7 @@ export function WorkspacePage({
               preferences={preferences}
               history={data.queryHistory}
               drafts={drafts}
-              setDrafts={setDrafts}
+              setDrafts={saveDrafts}
               themePreference={themePreference}
               onThemeChange={onThemeChange}
             />

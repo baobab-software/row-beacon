@@ -1,46 +1,56 @@
 use crate::core::errors::{AppError, AppResult};
-use sqlx::SqlitePool;
+use sqlx::{Executor, SqlitePool};
 
 /// Ordered, append-only migrations. Never edit an applied migration; add a new
 /// one instead.
-const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../../migrations/0001_initial.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../../migrations/0001_initial.sql")),
+    (2, include_str!("../../migrations/0002_query_workspace.sql")),
+];
 
 pub async fn apply(pool: &SqlitePool) -> AppResult<()> {
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|_| AppError::migration())?;
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
-            version    INTEGER PRIMARY KEY,
+            version INTEGER PRIMARY KEY,
             applied_at TEXT NOT NULL
         )",
     )
-    .execute(pool)
+    .execute(&mut *transaction)
     .await
     .map_err(|_| AppError::migration())?;
 
     let applied: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM schema_migrations ORDER BY version")
-            .fetch_all(pool)
+            .fetch_all(&mut *transaction)
             .await
             .map_err(|_| AppError::migration())?;
-
+    let latest = MIGRATIONS.last().map_or(0, |(version, _)| *version);
+    if applied.iter().any(|version| *version > latest) {
+        return Err(AppError::migration());
+    }
     for (version, sql) in MIGRATIONS {
         if applied.contains(version) {
             continue;
         }
-        // Apply each migration and its bookkeeping row in one multi-statement
-        // `raw_sql` call. A single call runs on one pooled connection, so the
-        // explicit transaction stays atomic without leaking a transaction
-        // lifetime into this async function (which upsets sqlx's HRTB bounds).
-        let applied_at = chrono::Utc::now().to_rfc3339();
-        let script = format!(
-            "BEGIN IMMEDIATE;\n{sql}\n\
-             INSERT INTO schema_migrations (version, applied_at) \
-             VALUES ({version}, '{applied_at}');\nCOMMIT;"
-        );
-        sqlx::raw_sql(&script)
-            .execute(pool)
+        transaction
+            .execute(*sql)
+            .await
+            .map_err(|_| AppError::migration())?;
+        sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)")
+            .bind(version)
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(&mut *transaction)
             .await
             .map_err(|_| AppError::migration())?;
     }
+    transaction
+        .commit()
+        .await
+        .map_err(|_| AppError::migration())?;
 
     Ok(())
 }

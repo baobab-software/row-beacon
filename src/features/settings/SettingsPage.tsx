@@ -1,8 +1,15 @@
 import { Download, RefreshCw, ShieldCheck, Trash2, Upload } from "lucide-react";
-import { Fragment } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { WorkspaceThemePreference } from "../workspace/useWorkspaceTheme";
 import { AppearanceSettings } from "./AppearanceSettings";
-import type { WorkspaceData } from "../database/types";
+import { useDatabaseWorkspace } from "../database/context";
+import { databaseService, operationMessage } from "../database/service";
+import { secondaryButton } from "../../components/ui/WorkspaceButtons";
+import {
+  Feedback,
+  WorkspaceDialog,
+} from "../../components/ui/WorkspaceControls";
+import type { HistoryPreferences, WorkspaceData } from "../database/types";
 import {
   PreferenceGroup,
   SettingsCard,
@@ -34,6 +41,99 @@ export default function SettingsPage({
   setDrafts: (drafts: QueryDraft[]) => void;
 }) {
   const id = section.id;
+  const { refresh, workspace } = useDatabaseWorkspace();
+  const [historyOptions, setHistoryOptions] = useState<HistoryPreferences>();
+  const [optionsError, setOptionsError] = useState<string>();
+  const [clear, setClear] = useState(false);
+  const writes = useRef(Promise.resolve());
+  const revision = useRef(0);
+  const optionsRef = useRef<HistoryPreferences>(undefined);
+  useEffect(() => {
+    if (id !== "query-history") return;
+    let live = true;
+    void databaseService.historyPreferences().then(
+      (options) => {
+        if (live) {
+          optionsRef.current = options;
+          setHistoryOptions(options);
+          setOptionsError(undefined);
+        }
+      },
+      (error) => {
+        if (live)
+          setOptionsError(
+            operationMessage(error, "Could not load history settings."),
+          );
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [id, workspace.id]);
+
+  const historyControls: Preferences = {
+    get: (key, fallback) => {
+      if (!historyOptions) return fallback;
+      const values: Record<string, string | boolean> = {
+        "save-query-history": historyOptions.enabled,
+        "history-limit": historyOptions.maxEntries.toLocaleString("en-US"),
+        "history-retention":
+          historyOptions.retentionDays === 365
+            ? "1 year"
+            : `${historyOptions.retentionDays} days`,
+        "history-results": historyOptions.includeCounts,
+      };
+      return (values[key] ?? fallback) as typeof fallback;
+    },
+    set: (key, value) => {
+      if (!optionsRef.current) return;
+      const next = { ...optionsRef.current };
+      if (key === "save-query-history") next.enabled = Boolean(value);
+      if (key === "history-limit")
+        next.maxEntries = Number(String(value).replace(/,/g, ""));
+      if (key === "history-retention")
+        next.retentionDays =
+          value === "1 year" ? 365 : Number.parseInt(String(value), 10);
+      if (key === "history-results") next.includeCounts = Boolean(value);
+      optionsRef.current = next;
+      setHistoryOptions(next);
+      const current = ++revision.current;
+      writes.current = writes.current.then(async () => {
+        try {
+          await databaseService.historyPreferences(next);
+          if (revision.current === current) {
+            setOptionsError(undefined);
+            await refresh();
+          }
+        } catch (error) {
+          if (revision.current === current) {
+            setOptionsError(
+              operationMessage(error, "Could not save history settings."),
+            );
+            const saved = await databaseService
+              .historyPreferences()
+              .catch(() => undefined);
+            if (saved && revision.current === current) {
+              optionsRef.current = saved;
+              setHistoryOptions(saved);
+            }
+          }
+        }
+      });
+    },
+  };
+
+  async function clearHistory() {
+    try {
+      await databaseService.deleteHistory();
+      setClear(false);
+      await refresh();
+    } catch (error) {
+      setOptionsError(
+        operationMessage(error, "Could not clear query history."),
+      );
+    }
+  }
 
   return (
     <div className="grid gap-5 @min-[64rem]:gap-6">
@@ -75,6 +175,32 @@ export default function SettingsPage({
           {id === "import-export" && (
             <WorkspaceTransfer preferences={preferences} />
           )}
+          {id === "query-history" && optionsError && (
+            <Feedback message={optionsError} error />
+          )}
+          {clear && (
+            <WorkspaceDialog
+              title="Clear query history?"
+              close={() => setClear(false)}
+            >
+              <div className="flex justify-end gap-2 p-4">
+                <button
+                  type="button"
+                  className={secondaryButton}
+                  onClick={() => setClear(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className={`${secondaryButton} text-workspace-destructive`}
+                  onClick={() => void clearHistory()}
+                >
+                  Clear history
+                </button>
+              </div>
+            </WorkspaceDialog>
+          )}
           {id !== "appearance" &&
             id !== "import-export" &&
             id !== "about" &&
@@ -85,7 +211,9 @@ export default function SettingsPage({
                 )}
                 <PreferenceGroup
                   group={group}
-                  preferences={preferences}
+                  preferences={
+                    id === "query-history" ? historyControls : preferences
+                  }
                   plain
                   leading={
                     id === "privacy-security" &&
@@ -120,9 +248,14 @@ export default function SettingsPage({
                       description="Remove query history from this workspace."
                     >
                       {() => (
-                        <UnavailableButton icon={Trash2} danger>
-                          Clear history
-                        </UnavailableButton>
+                        <button
+                          type="button"
+                          className={`${secondaryButton} text-workspace-destructive`}
+                          disabled={!history.length}
+                          onClick={() => setClear(true)}
+                        >
+                          <Trash2 size={13} /> Clear history
+                        </button>
                       )}
                     </SettingsRow>
                   )}

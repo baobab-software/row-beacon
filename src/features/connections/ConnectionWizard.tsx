@@ -423,10 +423,54 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                     <option value="disable">Disable TLS</option>
                   </WorkspaceSelect>
                 </Field>
+                {config.engine === "postgresql" && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label="Connection timeout (seconds)">
+                      <input
+                        type="number"
+                        className={fieldControl}
+                        min={1}
+                        max={120}
+                        value={
+                          config.connectionTimeoutMs
+                            ? config.connectionTimeoutMs / 1000
+                            : ""
+                        }
+                        onChange={(event) =>
+                          updateConfig({
+                            connectionTimeoutMs:
+                              Number(event.target.value) * 1000,
+                          })
+                        }
+                      />
+                    </Field>
+                    <Field label="Query timeout (seconds)">
+                      <input
+                        type="number"
+                        className={fieldControl}
+                        min={1}
+                        max={120}
+                        value={
+                          config.queryTimeoutMs
+                            ? config.queryTimeoutMs / 1000
+                            : ""
+                        }
+                        onChange={(event) =>
+                          updateConfig({
+                            queryTimeoutMs: Number(event.target.value) * 1000,
+                          })
+                        }
+                      />
+                    </Field>
+                  </div>
+                )}
                 <label className="flex items-start gap-2 text-xs text-workspace-secondary">
                   <input
                     type="checkbox"
-                    checked={config.readOnly}
+                    checked={
+                      config.readOnly || input.environment === "production"
+                    }
+                    disabled={input.environment === "production"}
                     onChange={(event) =>
                       updateConfig({ readOnly: event.target.checked })
                     }

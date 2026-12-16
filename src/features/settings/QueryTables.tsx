@@ -1,6 +1,8 @@
 import {
   ArrowRight,
   ArrowUpRight,
+  Copy,
+  FileCode2,
   Download,
   Ellipsis,
   FolderInput,
@@ -9,17 +11,20 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   controlFocus,
   secondaryButton,
 } from "../../components/ui/WorkspaceButtons";
 import {
+  Feedback,
   Field,
   fieldControl,
   primaryButton,
   WorkspaceDialog,
 } from "../../components/ui/WorkspaceControls";
+import { useDatabaseWorkspace } from "../database/context";
+import { databaseService, operationMessage } from "../database/service";
 import type { WorkspaceData } from "../database/types";
 import { workspaceHref } from "../workspace/navigation";
 import { SettingsCard, UnavailableButton } from "./SettingsControls";
@@ -120,91 +125,347 @@ export function HistoryTable({
   history: WorkspaceData["queryHistory"];
   preview?: boolean;
 }) {
+  const { openQuery, refresh, profiles } = useDatabaseWorkspace();
   const [search, setSearch] = useState("");
+  const [connection, setConnection] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [page, setPage] = useState(0);
+  const [notice, setNotice] = useState<{ text: string; error?: boolean }>();
+  const [deleteId, setDeleteId] = useState<string>();
+  const [listing, setListing] = useState<{
+    key: string;
+    rows: WorkspaceData["queryHistory"];
+    total: number;
+    error?: string;
+  }>();
   const query = search.trim().toLocaleLowerCase();
-  const entries = history.flatMap(({ executedAt }, index) => {
-    const date = new Date(executedAt);
-    if (!Number.isFinite(date.getTime())) return [];
-    const label = historyTime.format(date);
-    return !query ||
-      label.toLocaleLowerCase().includes(query) ||
-      executedAt.toLocaleLowerCase().includes(query)
-      ? [{ executedAt, label, index }]
-      : [];
-  });
-  const rows = preview ? entries.slice(0, 5) : entries;
+  const key = JSON.stringify([query, connection, from, to, page]);
+  const filtered = history.filter((entry) =>
+    [
+      entry.sql,
+      entry.status,
+      entry.connectionName,
+      entry.database,
+      entry.executedAt,
+    ].some((value) => value?.toLocaleLowerCase().includes(query)),
+  );
+  const loading = !preview && listing?.key !== key;
+  const rows = preview
+    ? filtered.slice(0, 5)
+    : loading
+      ? []
+      : (listing?.rows ?? []);
+  const total = preview ? filtered.length : (listing?.total ?? 0);
+
+  useEffect(() => {
+    if (preview) return;
+    let live = true;
+    const timer = window.setTimeout(() => {
+      const dateBoundary = (value: string, last = false) => {
+        if (!value) return undefined;
+        const date = new Date(`${value}T00:00:00`);
+        if (last) date.setDate(date.getDate() + 1);
+        return date.toISOString();
+      };
+      void databaseService
+        .history({
+          search: query,
+          connectionId: connection || undefined,
+          from: dateBoundary(from),
+          until: dateBoundary(to, true),
+          offset: page * 50,
+        })
+        .then(
+          (data) => {
+            if (!live) return;
+            if (page > 0 && data.total <= page * 50)
+              setPage(Math.max(0, Math.ceil(data.total / 50) - 1));
+            else setListing({ key, ...data });
+          },
+          (error) => {
+            if (live)
+              setListing({
+                key,
+                rows: [],
+                total: 0,
+                error: operationMessage(error, "Could not load query history."),
+              });
+          },
+        );
+    }, 120);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [preview, query, connection, from, to, page, key, history]);
+
+  async function deleteHistory() {
+    try {
+      await databaseService.deleteHistory(deleteId);
+      setDeleteId(undefined);
+      await refresh();
+    } catch (error) {
+      setNotice({
+        text: operationMessage(error, "Could not delete history."),
+        error: true,
+      });
+    }
+  }
 
   return (
     <SettingsCard
       title={preview ? "History preview" : "Recent queries"}
-      description="Recent queries from your workspace (read-only)."
+      description="Query executions saved on this device."
       actions={
-        <div className="flex max-w-full flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <TableSearch
             label="Search history"
             placeholder="Search history…"
             value={search}
-            setValue={setSearch}
+            setValue={(text) => {
+              setSearch(text);
+              setPage(0);
+            }}
           />
-          {preview && (
+          {preview ? (
             <a
               href={workspaceHref("/query-history")}
               aria-label="Open full query history"
-              title="Open full query history"
               className={secondaryButton}
             >
-              <ArrowUpRight size={15} aria-hidden="true" />
+              <ArrowUpRight size={15} />
             </a>
+          ) : (
+            <button
+              type="button"
+              className={secondaryButton}
+              disabled={!history.length}
+              onClick={() => setDeleteId("")}
+            >
+              <Trash2 size={14} /> Clear history
+            </button>
           )}
         </div>
       }
     >
+      {!preview && (
+        <div className="flex flex-wrap gap-2 text-xs">
+          <select
+            aria-label="Filter history by connection"
+            value={connection}
+            onChange={(event) => {
+              setConnection(event.target.value);
+              setPage(0);
+            }}
+            className={fieldControl}
+          >
+            <option value="">All connections</option>
+            {profiles.map(({ id, name }) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+          <label className="flex items-center gap-1">
+            From{" "}
+            <input
+              type="date"
+              value={from}
+              className={fieldControl}
+              onChange={(event) => {
+                setFrom(event.target.value);
+                setPage(0);
+              }}
+            />
+          </label>
+          <label className="flex items-center gap-1">
+            To{" "}
+            <input
+              type="date"
+              value={to}
+              className={fieldControl}
+              onChange={(event) => {
+                setTo(event.target.value);
+                setPage(0);
+              }}
+            />
+          </label>
+        </div>
+      )}
+      {notice && <Feedback message={notice.text} error={notice.error} />}
+      {!preview && !loading && listing?.error && (
+        <Feedback message={listing.error} error />
+      )}
       <QueryTable
         label="Query history entries"
-        headers={[
-          "Time",
-          "Connection",
-          preview ? "Query (truncated)" : "Query",
-          "Duration",
-          "Rows",
-        ]}
+        headers={
+          preview
+            ? ["Time", "Connection", "Query", "Duration", "Rows"]
+            : [
+                "Time",
+                "Connection",
+                "Query",
+                "Duration",
+                "Rows",
+                "Status",
+                "Actions",
+              ]
+        }
       >
         {rows.length ? (
-          rows.map(({ executedAt, label, index }) => (
+          rows.map((entry) => (
             <tr
-              key={`${executedAt}/${index}`}
+              key={entry.id}
               className="last:[&>td]:border-b-0 hover:bg-workspace-elevated/40"
             >
               <td className={`${tableCell} whitespace-nowrap`}>
-                <time dateTime={executedAt}>{label}</time>
+                <time dateTime={entry.executedAt}>
+                  {historyTime.format(new Date(entry.executedAt))}
+                </time>
               </td>
-              {["Connection", "Query", "Duration", "Rows"].map((column) => (
-                <td
-                  key={column}
-                  className={`${tableCell} text-workspace-muted`}
-                >
-                  <span aria-label={`${column} unavailable`}>—</span>
-                </td>
-              ))}
+              <td className={tableCell}>
+                {entry.connectionName ?? "Deleted connection"}
+                {entry.database ? ` · ${entry.database}` : ""}
+              </td>
+              <td
+                className={`${tableCell} max-w-64 truncate font-mono`}
+                title={entry.sql}
+              >
+                {entry.sql}
+              </td>
+              <td className={tableCell}>{entry.elapsedMs} ms</td>
+              <td className={tableCell}>
+                {entry.returnedRows}
+                {entry.affectedRows > 0
+                  ? ` / ${entry.affectedRows} affected`
+                  : ""}
+              </td>
+              {!preview && (
+                <>
+                  <td
+                    className={`${tableCell} capitalize`}
+                    title={entry.errorCode ?? undefined}
+                  >
+                    {entry.status}
+                  </td>
+                  <td className={`${tableCell} whitespace-nowrap`}>
+                    <button
+                      type="button"
+                      aria-label="Open SQL in editor"
+                      title="Open SQL in editor"
+                      className={secondaryButton}
+                      disabled={entry.sql.startsWith("[SQL withheld")}
+                      onClick={() =>
+                        openQuery(
+                          entry.sql,
+                          entry.connectionId,
+                          entry.database,
+                          entry.schema,
+                        )
+                      }
+                    >
+                      <FileCode2 size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Copy SQL"
+                      title="Copy SQL"
+                      className={secondaryButton}
+                      disabled={entry.sql.startsWith("[SQL withheld")}
+                      onClick={() =>
+                        void navigator.clipboard.writeText(entry.sql).then(
+                          () => setNotice({ text: "SQL copied." }),
+                          () =>
+                            setNotice({
+                              text: "Could not copy SQL.",
+                              error: true,
+                            }),
+                        )
+                      }
+                    >
+                      <Copy size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Delete history entry"
+                      title="Delete history entry"
+                      className={secondaryButton}
+                      onClick={() => setDeleteId(entry.id)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </td>
+                </>
+              )}
             </tr>
           ))
         ) : (
-          <EmptyRow count={5}>
-            {query
-              ? "No history entries match your search."
-              : "No query history yet."}
+          <EmptyRow count={preview ? 5 : 7}>
+            {loading
+              ? "Loading query history…"
+              : history.length
+                ? "No history entries match your filters."
+                : "No query history yet."}
           </EmptyRow>
         )}
       </QueryTable>
-      {preview && (
-        <div className="flex justify-end border-t-0 py-1">
+      {preview ? (
+        <div className="flex justify-end py-1">
           <a
             href={workspaceHref("/query-history")}
             className={`inline-flex items-center gap-1 rounded text-xs font-semibold text-workspace-emerald hover:underline ${controlFocus}`}
           >
-            View full history <ArrowRight size={13} aria-hidden="true" />
+            View full history <ArrowRight size={13} />
           </a>
         </div>
+      ) : (
+        total > 50 && (
+          <div className="flex items-center gap-2 text-xs">
+            <button
+              type="button"
+              className={secondaryButton}
+              disabled={!page || loading}
+              onClick={() => setPage(page - 1)}
+            >
+              Previous
+            </button>
+            <span>
+              {page * 50 + 1}–{page * 50 + rows.length} of {filtered.length}
+            </span>
+            <button
+              type="button"
+              className={secondaryButton}
+              disabled={loading || (page + 1) * 50 >= total}
+              onClick={() => setPage(page + 1)}
+            >
+              Next
+            </button>
+          </div>
+        )
+      )}
+      {deleteId !== undefined && (
+        <WorkspaceDialog
+          title={deleteId ? "Delete history entry?" : "Clear query history?"}
+          close={() => setDeleteId(undefined)}
+        >
+          <div className="flex justify-end gap-2 p-4">
+            <button
+              type="button"
+              className={secondaryButton}
+              onClick={() => setDeleteId(undefined)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className={`${secondaryButton} text-workspace-destructive`}
+              onClick={() => void deleteHistory()}
+            >
+              Delete
+            </button>
+          </div>
+        </WorkspaceDialog>
       )}
     </SettingsCard>
   );
@@ -217,6 +478,8 @@ export interface QueryDraft {
   tags: string[];
   sql: string;
   updatedAt: string;
+  createdAt?: string;
+  connectionId?: string | null;
   favorite: boolean;
 }
 
@@ -231,6 +494,7 @@ export function QueryLibrary({
   tagsEnabled?: boolean;
   descriptionsEnabled?: boolean;
 }) {
+  const { profiles, openQuery } = useDatabaseWorkspace();
   const [search, setSearch] = useState("");
   const [selection, setSelection] = useState<string[]>([]);
   const [editing, setEditing] = useState<QueryDraft | "new">();
@@ -252,7 +516,7 @@ export function QueryLibrary({
   return (
     <SettingsCard
       title="Query library"
-      description="Create and manage query drafts for this session."
+      description="Create and manage reusable queries in this workspace."
       actions={
         <div className="flex max-w-full flex-wrap items-center gap-2">
           <TableSearch
@@ -371,14 +635,24 @@ export function QueryLibrary({
                 </div>
               </td>
               <td className={`${tableCell} text-workspace-secondary`}>
-                Unassigned
+                {profiles.find(({ id }) => id === draft.connectionId)?.name ??
+                  "Unassigned"}
               </td>
               <td className={`${tableCell} whitespace-nowrap`}>
                 <time dateTime={draft.updatedAt}>
                   {historyTime.format(new Date(draft.updatedAt))}
                 </time>
               </td>
-              <td className={tableCell}>
+              <td className={`${tableCell} whitespace-nowrap`}>
+                <button
+                  type="button"
+                  aria-label={`Open ${draft.name} in SQL Editor`}
+                  title="Open in SQL Editor"
+                  className={secondaryButton}
+                  onClick={() => openQuery(draft.sql, draft.connectionId)}
+                >
+                  <FileCode2 size={14} />
+                </button>
                 <button
                   type="button"
                   title="Edit query"
@@ -395,7 +669,7 @@ export function QueryLibrary({
           <EmptyRow count={7}>
             {query
               ? "No queries match your search."
-              : "No queries in this session. Select New Query to start a draft."}
+              : "No saved queries yet. Select New Query to get started."}
           </EmptyRow>
         )}
       </QueryTable>
@@ -432,8 +706,8 @@ export function QueryLibrary({
       )}
       {confirmDelete && (
         <WorkspaceDialog
-          title="Delete selected drafts?"
-          description={`Remove ${selected.length} selected ${selected.length === 1 ? "draft" : "drafts"} from this session.`}
+          title="Delete selected queries?"
+          description={`Remove ${selected.length} selected ${selected.length === 1 ? "draft" : "drafts"} from this workspace.`}
           close={() => setConfirmDelete(false)}
         >
           <div className="flex flex-wrap justify-end gap-2 p-4">
@@ -454,7 +728,7 @@ export function QueryLibrary({
                 setConfirmDelete(false);
               }}
             >
-              Delete drafts
+              Delete queries
             </button>
           </div>
         </WorkspaceDialog>
@@ -472,10 +746,11 @@ function DraftEditor({
   close: () => void;
   save: (draft: QueryDraft) => void;
 }) {
+  const { profiles } = useDatabaseWorkspace();
   return (
     <WorkspaceDialog
       title={draft ? "Edit Query" : "New Query"}
-      description="Drafts are available until you close or reload RowBeacon."
+      description="Save SQL for reuse in this workspace."
       close={close}
     >
       <form
@@ -490,6 +765,7 @@ function DraftEditor({
             id: draft?.id ?? crypto.randomUUID(),
             name,
             description: read("description"),
+            connectionId: read("connectionId") || null,
             tags: [
               ...new Set(
                 read("tags")
@@ -531,6 +807,20 @@ function DraftEditor({
             className={fieldControl}
           />
         </Field>
+        <Field label="Connection">
+          <select
+            name="connectionId"
+            defaultValue={draft?.connectionId ?? ""}
+            className={fieldControl}
+          >
+            <option value="">Unassigned</option>
+            {profiles.map((profile) => (
+              <option key={profile.id} value={profile.id}>
+                {profile.name}
+              </option>
+            ))}
+          </select>
+        </Field>
         <Field label="SQL">
           <textarea
             name="sql"
@@ -545,7 +835,7 @@ function DraftEditor({
             Cancel
           </button>
           <button type="submit" className={primaryButton}>
-            Save draft
+            Save query
           </button>
         </div>
       </form>

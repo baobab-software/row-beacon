@@ -1,8 +1,13 @@
 use crate::core::errors::{AppError, AppResult};
 use crate::database::capabilities::EngineCapabilities;
+use crate::database::metadata::{
+    BrowseResult, ForeignKeyRelationship, ObjectSummary, TableBrowseRequest, TableStructure,
+};
 use crate::database::model::{ConnectionConfig, Engine, ServerInfo};
+use crate::database::query::{QueryRequest, QueryResult, TransactionStatus};
 use async_trait::async_trait;
 use serde::Serialize;
+use std::sync::Arc;
 
 /// Result of a real connectivity test. A failed test still returns this shape
 /// so the UI can show a sanitized reason.
@@ -35,13 +40,45 @@ impl TestConnectionResult {
 }
 
 /// An established, engine-specific connection. Driver objects never cross the
-/// Tauri IPC boundary.
+/// Tauri IPC boundary. Implementations are shared across concurrent executions;
+/// transaction state is isolated per session and database context.
 #[async_trait]
-#[allow(dead_code)]
-pub trait DatabaseConnection: Send {
+pub trait DatabaseConnection: Send + Sync {
     fn server_info(&self) -> &ServerInfo;
-    async fn ping(&mut self) -> AppResult<()>;
-    async fn close(&mut self) -> AppResult<()>;
+    fn capabilities(&self) -> EngineCapabilities;
+
+    async fn ping(&self) -> AppResult<()>;
+    async fn close(&self) -> AppResult<()>;
+
+    async fn execute(&self, request: QueryRequest) -> AppResult<QueryResult>;
+    /// Cancel one specific execution on this connection. Returns false when
+    /// the execution is no longer running.
+    async fn cancel(&self, execution_id: &str) -> AppResult<bool>;
+
+    async fn begin_transaction(&self, database: Option<&str>) -> AppResult<TransactionStatus>;
+    async fn commit_transaction(&self) -> AppResult<TransactionStatus>;
+    async fn rollback_transaction(&self) -> AppResult<TransactionStatus>;
+    async fn transaction_status(&self) -> AppResult<TransactionStatus>;
+
+    async fn list_databases(&self) -> AppResult<Vec<String>>;
+    async fn list_schemas(&self, database: &str) -> AppResult<Vec<String>>;
+    async fn list_objects(
+        &self,
+        database: &str,
+        schema: Option<&str>,
+    ) -> AppResult<Vec<ObjectSummary>>;
+    async fn describe_table(
+        &self,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> AppResult<TableStructure>;
+    async fn list_relationships(
+        &self,
+        database: &str,
+        schema: Option<&str>,
+    ) -> AppResult<Vec<ForeignKeyRelationship>>;
+    async fn browse_table(&self, request: &TableBrowseRequest) -> AppResult<BrowseResult>;
 }
 
 #[async_trait]
@@ -61,5 +98,5 @@ pub trait DatabaseAdapter: Send + Sync {
         &self,
         config: &ConnectionConfig,
         password: &str,
-    ) -> AppResult<Box<dyn DatabaseConnection>>;
+    ) -> AppResult<Arc<dyn DatabaseConnection>>;
 }
