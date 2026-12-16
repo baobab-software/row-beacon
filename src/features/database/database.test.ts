@@ -75,3 +75,29 @@ describe("error presentation", () => {
     expect(errorCode(new Error("boom"))).toBe("INTERNAL_ERROR");
   });
 });
+
+describe("exact result values", () => {
+  it("renders integers, decimals and JSON without parsing them as numbers", async () => {
+    const { cellText } = await import("./ResultTable");
+    expect(cellText({ kind: "integer", value: "9007199254740993" })).toBe(
+      "9007199254740993",
+    );
+    expect(
+      cellText({ kind: "decimal", value: "123456789.123456789123456789" }),
+    ).toBe("123456789.123456789123456789");
+    expect(
+      cellText({ kind: "json", value: '{"counter":9007199254740993}' }),
+    ).toBe('{"counter":9007199254740993}');
+  });
+
+  it("distinguishes SQL NULL from empty text and identifies binary previews", async () => {
+    const { cellText } = await import("./ResultTable");
+    expect(cellText({ kind: "null" })).toBeNull();
+    expect(
+      cellText({ kind: "text", value: "", truncated: false, length: 0 }),
+    ).toBe("");
+    expect(
+      cellText({ kind: "binary", previewBase64: "AQI=", byteLength: 4096 }),
+    ).toContain("4096 bytes");
+  });
+});

@@ -5,6 +5,23 @@ All notable changes to RowBeacon are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - Unreleased
+
+### Added
+
+- Live PostgreSQL catalog browsing and table inspection with columns, keys, constraints, indexes, relationships and available statistics.
+- Server-side filters, sorting and bounded pagination, plus resizable result columns, row selection and cell inspection.
+- SQL selection and script execution, execution-scoped cancellation, statement timeouts and explicit transaction controls.
+- Local saved queries and searchable execution history with configurable retention and recording.
+- CSV and typed JSON exports with row and column selection, cancellation and formula neutralization for spreadsheet text.
+- PostgreSQL 16 integration fixtures and CI coverage, including a 100,000-row paging dataset.
+
+### Changed
+
+- Database tools use the PostgreSQL session adapter. Production profiles use database-enforced read-only transactions.
+- SQLite migration 0002 adds saved queries, query history and non-sensitive schema refresh metadata.
+- The local main window has an explicit allowlist for application IPC commands.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added

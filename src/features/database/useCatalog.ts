@@ -1,12 +1,8 @@
 import { useEffect, useState } from "react";
 import { useDatabaseWorkspace } from "./context";
-import { databaseService, operationMessage } from "./service";
+import { databaseService, errorCode, operationMessage } from "./service";
 import type { DatabaseObject } from "./types";
 
-interface CatalogData {
-  schemas: string[];
-  objects: DatabaseObject[];
-}
 interface Load<T> {
   key: string;
   data?: T;
@@ -14,37 +10,64 @@ interface Load<T> {
 }
 
 export function useCatalog(enabled = true) {
-  const { profiles, activeId, selectConnection } = useDatabaseWorkspace();
+  const { profiles, activeId, selectConnection, refresh, sessions } =
+    useDatabaseWorkspace();
   const profile = profiles.find(({ id }) => id === activeId);
   const id = profile?.id ?? "";
-  const configKey = profile ? JSON.stringify(profile.config) : "";
-  const initialDatabase =
-    profile?.config.engine === "sqlite"
-      ? "main"
-      : profile?.config.database || "";
+  const session = sessions.find((item) => item.connectionId === id);
   const [choice, setChoice] = useState({ key: "", database: "" });
-  const [catalogVersion, setCatalogVersion] = useState(0);
+  const [version, setVersion] = useState(0);
   const [names, setNames] = useState<Load<string[]>>({ key: "" });
-  const [listing, setListing] = useState<Load<CatalogData>>({ key: "" });
-  const connectionKey = `${id}/${configKey}`;
-  const namesKey = JSON.stringify([connectionKey, catalogVersion]);
+  const [listing, setListing] = useState<Load<string[]>>({ key: "" });
+  const [objects, setObjects] = useState<
+    Record<string, Load<DatabaseObject[]>>
+  >({});
+  const [connectError, setConnectError] = useState<{
+    id: string;
+    message: string;
+  }>();
+  const [opening, setOpening] = useState<string>();
+  const connectionKey = JSON.stringify([id, session?.sessionId]);
+  const namesKey = JSON.stringify([connectionKey, version]);
   const databases = names.key === namesKey ? (names.data ?? []) : [];
   const database =
     choice.key === connectionKey
       ? choice.database
-      : initialDatabase || databases[0] || "";
-  const catalogKey = JSON.stringify([connectionKey, database, catalogVersion]);
-  const catalog = listing.key === catalogKey ? listing.data : undefined;
+      : session?.databaseName || profile?.config.database || databases[0] || "";
+  const catalogKey = JSON.stringify([connectionKey, database, version]);
+  const schemas = listing.key === catalogKey ? (listing.data ?? []) : [];
+  const connected = !!session;
+
+  async function open(next: string) {
+    selectConnection(next);
+    setConnectError(undefined);
+    if (!next || sessions.some(({ connectionId }) => connectionId === next))
+      return;
+    setOpening(next);
+    try {
+      await databaseService.open(next);
+      await refresh();
+    } catch (error) {
+      if (errorCode(error) === "SESSION_ALREADY_EXISTS") await refresh();
+      else
+        setConnectError({
+          id: next,
+          message: operationMessage(error, "Could not open the connection."),
+        });
+    } finally {
+      setOpening((current) => (current === next ? undefined : current));
+    }
+  }
 
   useEffect(() => {
-    if (!id || !enabled) return;
-    let active = true;
+    if (!id || !enabled || !connected) return;
+    let live = true;
     void databaseService.databases(id).then(
       (data) => {
-        if (active) setNames({ key: namesKey, data });
+        if (live) setNames({ key: namesKey, data });
       },
       (error) => {
-        if (active)
+        if (live)
           setNames({
             key: namesKey,
             error: operationMessage(error, "Could not load databases."),
@@ -52,47 +75,89 @@ export function useCatalog(enabled = true) {
       },
     );
     return () => {
-      active = false;
+      live = false;
     };
-  }, [id, namesKey, enabled]);
+  }, [id, namesKey, enabled, connected]);
 
   useEffect(() => {
-    if (!id || !database || !enabled) return;
-    let active = true;
-    void databaseService.objects(id, database).then(
+    if (!id || !database || !enabled || !connected) return;
+    let live = true;
+    void databaseService.schemas(id, database).then(
       (data) => {
-        if (active) setListing({ key: catalogKey, data });
+        if (live) setListing({ key: catalogKey, data });
       },
       (error) => {
-        if (active)
+        if (live)
           setListing({
             key: catalogKey,
-            error: operationMessage(error, "Could not load database objects."),
+            error: operationMessage(error, "Could not load schemas."),
           });
       },
     );
     return () => {
-      active = false;
+      live = false;
     };
-  }, [id, database, catalogKey, enabled]);
+  }, [id, database, catalogKey, enabled, connected]);
+
+  function loadSchema(schema: string, force = false) {
+    if (
+      !connected ||
+      !database ||
+      (!force && objects[schema]?.key === catalogKey)
+    )
+      return;
+    setObjects((current) => ({ ...current, [schema]: { key: catalogKey } }));
+    void databaseService.objects(id, database, schema).then(
+      (data) =>
+        setObjects((current) =>
+          current[schema]?.key === catalogKey
+            ? { ...current, [schema]: { key: catalogKey, data } }
+            : current,
+        ),
+      (error) =>
+        setObjects((current) =>
+          current[schema]?.key === catalogKey
+            ? {
+                ...current,
+                [schema]: {
+                  key: catalogKey,
+                  error: operationMessage(
+                    error,
+                    "Could not load schema objects.",
+                  ),
+                },
+              }
+            : current,
+        ),
+    );
+  }
 
   return {
     profile,
     profiles,
-    selectConnection,
+    connected,
+    opening: opening === id,
+    selectConnection: (next: string) => void open(next),
+    retry: () =>
+      connected ? setVersion((current) => current + 1) : void open(id),
     database,
     databases,
+    schemas,
+    loadSchema,
     selectDatabase: (database: string) =>
       setChoice({ key: connectionKey, database }),
-    schemas: catalog?.schemas ?? [],
-    objects: catalog?.objects ?? [],
+    generation: version,
+    schemaObjects: (schema: string) =>
+      objects[schema]?.key === catalogKey ? objects[schema] : undefined,
     error:
+      (connectError?.id === id ? connectError.message : undefined) ??
       (listing.key === catalogKey ? listing.error : undefined) ??
       (names.key === namesKey ? names.error : undefined),
-    loading: Boolean(
-      profile &&
-      (names.key !== namesKey || (database && listing.key !== catalogKey)),
-    ),
-    reload: () => setCatalogVersion((version) => version + 1),
+    loading:
+      opening === id ||
+      (connected &&
+        (names.key !== namesKey ||
+          Boolean(database && listing.key !== catalogKey))),
+    reload: () => setVersion((current) => current + 1),
   };
 }

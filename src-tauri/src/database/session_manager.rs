@@ -29,11 +29,12 @@ pub struct SessionInfo {
     pub status: SessionStatus,
     pub server_version: Option<String>,
     pub database_name: Option<String>,
+    pub capabilities: Option<crate::database::capabilities::EngineCapabilities>,
 }
 
 struct Session {
     info: RwLock<SessionInfo>,
-    connection: Mutex<Option<Box<dyn DatabaseConnection>>>,
+    connection: Mutex<Option<Arc<dyn DatabaseConnection>>>,
 }
 
 impl Session {
@@ -82,15 +83,11 @@ impl SessionManager {
         password: &str,
         config: &crate::database::model::ConnectionConfig,
     ) -> AppResult<SessionInfo> {
-        if self.sessions.read().await.contains_key(connection_id) {
-            return Err(AppError::new(
-                ErrorCode::SessionAlreadyExists,
-                "This connection is already open.",
-            ));
-        }
         {
             let mut starting = self.starting.lock().await;
-            if !starting.insert(connection_id.to_owned()) {
+            if self.sessions.read().await.contains_key(connection_id)
+                || !starting.insert(connection_id.to_owned())
+            {
                 return Err(AppError::new(
                     ErrorCode::SessionAlreadyExists,
                     "This connection is already being opened.",
@@ -114,21 +111,57 @@ impl SessionManager {
                     status: SessionStatus::Connected,
                     server_version: Some(server.server_version),
                     database_name: Some(server.database_name),
+                    capabilities: Some(connection.capabilities()),
                 }),
                 connection: Mutex::new(Some(connection)),
             }))
         }
         .await;
 
+        let result = match result {
+            Ok(session) => {
+                let info = session.info().await;
+                self.sessions
+                    .write()
+                    .await
+                    .insert(connection_id.to_owned(), session);
+                Ok(info)
+            }
+            Err(error) => Err(error),
+        };
         self.starting.lock().await.remove(connection_id);
+        result
+    }
 
-        let session = result?;
+    pub async fn connection(
+        &self,
+        workspace_id: &str,
+        id: &str,
+    ) -> AppResult<Arc<dyn DatabaseConnection>> {
+        let session = self.sessions.read().await.get(id).cloned().ok_or_else(|| {
+            AppError::new(
+                ErrorCode::SessionNotFound,
+                "Connect to this database to continue.",
+            )
+        })?;
         let info = session.info().await;
-        self.sessions
-            .write()
-            .await
-            .insert(connection_id.to_owned(), session);
-        Ok(info)
+        if info.workspace_id != workspace_id {
+            return Err(AppError::connection_not_found());
+        }
+        if info.status != SessionStatus::Connected {
+            return Err(AppError::new(
+                ErrorCode::ConnectionLost,
+                "The connection is closing.",
+            ));
+        }
+        let connection = session.connection.lock().await.clone().ok_or_else(|| {
+            AppError::new(
+                ErrorCode::ConnectionLost,
+                "This connection is no longer open.",
+            )
+        })?;
+        self.touch(id).await;
+        Ok(connection)
     }
 
     pub async fn disconnect(
@@ -136,30 +169,26 @@ impl SessionManager {
         workspace_id: &str,
         connection_id: &str,
     ) -> AppResult<SessionInfo> {
-        let session = self
-            .sessions
-            .write()
-            .await
-            .remove(connection_id)
-            .ok_or_else(|| {
+        let (session, mut info) = {
+            let sessions = self.sessions.write().await;
+            let session = sessions.get(connection_id).cloned().ok_or_else(|| {
                 AppError::new(
                     ErrorCode::SessionNotFound,
                     "This connection is not currently open.",
                 )
             })?;
-
-        let mut info = session.info().await;
-        if info.workspace_id != workspace_id {
-            // Put it back: the caller does not own this session.
-            self.sessions
-                .write()
-                .await
-                .insert(connection_id.to_owned(), session);
-            return Err(AppError::connection_not_found());
-        }
-
-        session.set_status(SessionStatus::Disconnecting).await;
+            let info = session.info().await;
+            if info.workspace_id != workspace_id {
+                return Err(AppError::connection_not_found());
+            }
+            if info.status == SessionStatus::Disconnecting {
+                return Err(AppError::validation("The connection is already closing."));
+            }
+            session.set_status(SessionStatus::Disconnecting).await;
+            (session, info)
+        };
         let closed = session.close().await;
+        self.sessions.write().await.remove(connection_id);
         info.status = if closed.is_ok() {
             SessionStatus::Disconnected
         } else {
@@ -209,20 +238,18 @@ impl SessionManager {
     pub async fn statuses(&self, connection_ids: &[String]) -> HashMap<String, SessionStatus> {
         let starting = self.starting.lock().await;
         let sessions = self.sessions.read().await;
-        connection_ids
-            .iter()
-            .map(|id| {
-                let status = if starting.contains(id) {
-                    SessionStatus::Connecting
-                } else {
-                    match sessions.get(id) {
-                        Some(_) => SessionStatus::Connected,
-                        None => SessionStatus::Disconnected,
-                    }
-                };
-                (id.clone(), status)
-            })
-            .collect()
+        let mut statuses = HashMap::with_capacity(connection_ids.len());
+        for id in connection_ids {
+            let status = if starting.contains(id) {
+                SessionStatus::Connecting
+            } else if let Some(session) = sessions.get(id) {
+                session.info.read().await.status
+            } else {
+                SessionStatus::Disconnected
+            };
+            statuses.insert(id.clone(), status);
+        }
+        statuses
     }
 
     pub async fn list(&self, workspace_id: &str) -> Vec<SessionInfo> {

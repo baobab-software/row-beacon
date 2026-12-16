@@ -18,13 +18,7 @@ use tokio::sync::Mutex;
 
 const HISTORY_RETENTION_DAYS: i64 = 90;
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueryActivity {
-    pub executed_at: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceData {
     pub workspace: Workspace,
@@ -32,7 +26,8 @@ pub struct WorkspaceData {
     pub connections: Vec<ConnectionProfile>,
     pub recent_connections: Vec<ConnectionHistoryEntry>,
     pub active_sessions: Vec<crate::database::session_manager::SessionInfo>,
-    pub query_history: Vec<QueryActivity>,
+    pub query_activity: Vec<String>,
+    pub query_history: Vec<crate::features::query_library::HistoryEntry>,
     pub engines: Vec<EngineDefinition>,
 }
 
@@ -68,7 +63,13 @@ impl Services {
             connections: self.connections.profiles(workspace_id).await?,
             recent_connections: self.connections.recent(workspace_id, 10).await?,
             active_sessions: self.connections.active_sessions(workspace_id).await?,
-            query_history: Vec::new(),
+            query_history: crate::features::query_library::list(self.storage.pool(), workspace_id)
+                .await?,
+            query_activity: crate::features::query_library::month_activity(
+                self.storage.pool(),
+                workspace_id,
+            )
+            .await?,
             engines: self.connections.engine_definitions(),
         })
     }

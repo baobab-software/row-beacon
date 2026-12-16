@@ -60,20 +60,77 @@ pub fn connect(error: sqlx::Error) -> AppError {
 pub fn query(error: sqlx::Error) -> AppError {
     match error {
         sqlx::Error::Database(error) => {
-            let message = match error.code().as_deref() {
-                Some("42601" | "42000") => "Check the SQL syntax and database permissions.",
-                Some("42P01" | "42S02") => "The referenced table or view does not exist.",
-                Some("42501") => {
-                    "The database account does not have permission for this operation."
-                }
-                Some("57014") => "The database cancelled the query.",
-                _ => "The database could not execute this statement.",
+            let code = error.code();
+            let (code_enum, message) = match code.as_deref() {
+                Some("57P01" | "57P02" | "57P03" | "08000" | "08003" | "08006") => (
+                    ErrorCode::ConnectionLost,
+                    "The database connection was lost. Reconnect and try again.",
+                ),
+                Some("25006") => (
+                    ErrorCode::ReadOnlyConnection,
+                    "The connection is read-only and cannot execute this statement.",
+                ),
+                Some("57014") => (
+                    ErrorCode::QueryCancelled,
+                    "The database cancelled the query.",
+                ),
+                Some("22P02") => (
+                    ErrorCode::ValidationError,
+                    "A value is not valid for the column type.",
+                ),
+                Some("25P02") => (
+                    ErrorCode::TransactionError,
+                    "The current transaction is aborted. Roll back to continue.",
+                ),
+                Some("23505") => (ErrorCode::QueryFailed, "A unique constraint was violated."),
+                Some("23503") => (
+                    ErrorCode::QueryFailed,
+                    "A foreign key constraint was violated.",
+                ),
+                Some("23502") => (
+                    ErrorCode::QueryFailed,
+                    "A required (NOT NULL) column was missing a value.",
+                ),
+                Some("23514") => (ErrorCode::QueryFailed, "A check constraint was violated."),
+                Some("42601") => (
+                    ErrorCode::QueryFailed,
+                    "The database reported a SQL syntax error.",
+                ),
+                Some("42P01" | "42S02") => (
+                    ErrorCode::DatabaseObjectNotFound,
+                    "The referenced table or view does not exist.",
+                ),
+                Some("42703" | "42S22") => (
+                    ErrorCode::QueryFailed,
+                    "The referenced column does not exist.",
+                ),
+                Some("42501") => (
+                    ErrorCode::QueryFailed,
+                    "The database account does not have permission for this operation.",
+                ),
+                Some("40001" | "40P01") => (
+                    ErrorCode::TransactionError,
+                    "The transaction conflicted with another operation. Roll back and retry.",
+                ),
+                _ => (
+                    ErrorCode::QueryFailed,
+                    "The database could not execute this statement.",
+                ),
             };
-            AppError::new(ErrorCode::InternalError, message)
+            let suffix = code
+                .filter(|code| {
+                    !code.is_empty()
+                        && code.len() <= 10
+                        && code.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                })
+                .map(|code| format!(" (SQLSTATE {code})"))
+                .unwrap_or_default();
+            AppError::new(code_enum, format!("{message}{suffix}"))
         }
-        _ => AppError::new(
-            ErrorCode::InternalError,
-            "The query could not be completed.",
+        sqlx::Error::Io(_) | sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut => AppError::new(
+            ErrorCode::ConnectionLost,
+            "The database connection was lost. Reconnect and try again.",
         ),
+        _ => AppError::new(ErrorCode::QueryFailed, "The query could not be completed."),
     }
 }

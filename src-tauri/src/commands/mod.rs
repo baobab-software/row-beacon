@@ -1,4 +1,6 @@
 pub mod connections;
+pub mod export;
+pub mod preferences;
 pub mod query;
 pub mod startup;
 pub mod workspaces;

@@ -366,7 +366,7 @@ export const sectionGroups = {
           "Retention period",
           "Automatically remove older history entries.",
           "90 days",
-          ["7 days", "30 days", "90 days", "1 year", "Forever"],
+          ["7 days", "30 days", "90 days", "1 year"],
         ),
       ],
     },
@@ -375,8 +375,8 @@ export const sectionGroups = {
       rows: [
         toggle(
           "history-results",
-          "Include query results",
-          "Store result metadata, such as row count and duration, in history.",
+          "Include row counts",
+          "Store returned and affected row counts in history.",
         ),
       ],
     },

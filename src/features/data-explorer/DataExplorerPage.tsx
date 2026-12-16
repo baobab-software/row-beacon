@@ -35,7 +35,12 @@ import { useDatabaseWorkspace } from "../database/context";
 import { DatabaseSelectors } from "../database/DatabaseSelectors";
 import { ResultTable } from "../database/ResultTable";
 import { databaseService, operationMessage } from "../database/service";
-import type { DatabaseObject, QueryOutput } from "../database/types";
+import type {
+  BrowseOptions,
+  BrowseResult,
+  DatabaseObject,
+} from "../database/types";
+import { TableInspector } from "./TableInspector";
 import { useCatalog } from "../database/useCatalog";
 import { closeTableTab, openTableTab, tableTabKey } from "./dataExplorerTabs";
 import {
@@ -47,235 +52,354 @@ import {
   storeObjectsPanelWidth,
 } from "./objectPanelLayout";
 
-const collator = new Intl.Collator(undefined, {
-  numeric: true,
-  sensitivity: "base",
-});
-
-function csvCell(value: string | null) {
-  const raw = value ?? "";
-  const safe =
-    /^\s*[=+\-@]/.test(raw) && !/^[+-]?\d+(?:\.\d+)?$/.test(raw)
-      ? `'${raw}`
-      : raw;
-  return `"${safe.replace(/"/g, '""')}"`;
-}
+const browsable = new Set([
+  "table",
+  "foreign_table",
+  "view",
+  "materialized_view",
+]);
 
 function Preview({
   object,
-  result,
-  refresh,
-  loading,
+  id,
+  database,
+  visible,
 }: {
   object: DatabaseObject;
-  result?: QueryOutput;
-  refresh: () => void;
-  loading: boolean;
+  id: string;
+  database: string;
+  visible: boolean;
 }) {
   const [hidden, setHidden] = useState<number[]>([]);
-  const [filter, setFilter] = useState<string>();
-  const [sort, setSort] = useState({ column: -1, descending: false });
-  const [notice, setNotice] = useState<{ text: string; error?: boolean }>();
-  const [exporting, setExporting] = useState(false);
-  const columns =
-    result?.columns
-      .map((_, index) => index)
-      .filter((index) => !hidden.includes(index)) ?? [];
-  const filterText = filter?.toLowerCase().trim();
-  const rows =
-    result?.rows.filter(
-      (row) =>
-        !filterText ||
-        columns.some((index) => row[index]?.toLowerCase().includes(filterText)),
-    ) ?? [];
-  if (sort.column >= 0) {
-    rows.sort(
-      (a, b) =>
-        (sort.descending ? -1 : 1) *
-        collator.compare(a[sort.column] ?? "", b[sort.column] ?? ""),
-    );
-  }
+  const [showFilter, setShowFilter] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [filterColumn, setFilterColumn] = useState("");
+  const [operator, setOperator] = useState<
+    "contains" | "eq" | "is_null" | "is_not_null"
+  >("contains");
+  const [filters, setFilters] = useState<BrowseOptions["filters"]>();
+  const [sort, setSort] = useState({ column: "", descending: false });
+  const [offsets, setOffsets] = useState([0]);
+  const [version, setVersion] = useState(0);
+  const [panel, setPanel] = useState<"data" | "structure">("data");
+  const [response, setResponse] = useState<{
+    key: string;
+    data?: BrowseResult;
+    error?: string;
+  }>();
+  const offset = offsets[offsets.length - 1] ?? 0;
+  const requestKey = JSON.stringify([
+    id,
+    database,
+    object.schema,
+    object.name,
+    filters,
+    sort,
+    offset,
+    version,
+  ]);
+  const available = browsable.has(object.kind);
+  const columns = response?.data?.columns ?? [];
+  const result = response?.key === requestKey ? response.data : undefined;
+  const error = response?.key === requestKey ? response.error : undefined;
 
-  async function exportRows() {
-    if (!result || exporting) return;
-    setNotice(undefined);
-    setExporting(true);
-    try {
-      const csv = [
-        columns.map((index) => csvCell(result.columns[index])).join(","),
-        ...rows.map((row) =>
-          columns.map((index) => csvCell(row[index])).join(","),
-        ),
-      ].join("\r\n");
-      if (await databaseService.exportCsv(csv))
-        setNotice({ text: "Preview exported." });
-    } catch (failure) {
-      setNotice({
-        text: operationMessage(failure, "Could not export the table preview."),
-        error: true,
-      });
-    } finally {
-      setExporting(false);
-    }
-  }
+  useEffect(() => {
+    if (!visible || !available || panel !== "data") return;
+    let live = true;
+    void databaseService
+      .preview(id, database, object, {
+        offset,
+        filters,
+        sort: sort.column ? [sort] : [],
+      })
+      .then(
+        (data) => {
+          if (live) setResponse({ key: requestKey, data });
+        },
+        (failure) => {
+          if (live)
+            setResponse({
+              key: requestKey,
+              error: operationMessage(
+                failure,
+                "Could not preview this object.",
+              ),
+            });
+        },
+      );
+    return () => {
+      live = false;
+    };
+  }, [
+    available,
+    database,
+    filters,
+    id,
+    object,
+    offset,
+    panel,
+    requestKey,
+    sort,
+    visible,
+  ]);
+
+  if (!available)
+    return (
+      <div className="grid gap-2 p-4">
+        <h3 className="font-semibold">
+          {object.schema}.{object.name}
+        </h3>
+        <p className="text-sm text-workspace-secondary">
+          {object.kind}
+          {object.detail !== null &&
+            object.detail !== undefined &&
+            ` (${object.detail})`}
+        </p>
+      </div>
+    );
 
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-workspace-border px-3 py-2.5">
-        <p
-          title={`${object.schema}.${object.name}`}
-          className="min-w-0 truncate text-xs font-semibold"
-        >
-          {object.schema}.{object.name}
-        </p>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            disabled={loading}
-            onClick={refresh}
-            className={`disabled:opacity-50 ${secondaryButton}`}
-          >
-            <RefreshCw size={13} /> Refresh
-          </button>
-          <details className="relative">
-            <summary
-              className={`cursor-pointer list-none [&::-webkit-details-marker]:hidden ${secondaryButton}`}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-workspace-border p-2.5">
+        <div className="flex gap-1">
+          {(["data", "structure"] as const).map((item) => (
+            <button
+              key={item}
+              type="button"
+              aria-pressed={panel === item}
+              onClick={() => setPanel(item)}
+              className={`capitalize aria-pressed:text-workspace-emerald ${secondaryButton}`}
             >
-              <Eye size={13} /> Columns
-            </summary>
-            <div className="absolute top-full right-0 z-10 mt-1 grid max-h-50 w-48 gap-2 overflow-auto rounded-lg border border-workspace-border bg-workspace-elevated p-2.5">
-              {result?.columns.map((name, index) => (
-                <label key={index} className="flex items-center gap-2 text-xs">
+              {item}
+            </button>
+          ))}
+        </div>
+        {panel === "data" && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setVersion(version + 1)}
+              className={secondaryButton}
+            >
+              <RefreshCw size={13} /> Refresh
+            </button>
+            <details className="relative">
+              <summary
+                className={`cursor-pointer list-none [&::-webkit-details-marker]:hidden ${secondaryButton}`}
+              >
+                <Eye size={13} /> Columns
+              </summary>
+              <div className="absolute top-full right-0 z-20 mt-1 grid max-h-50 w-48 gap-2 overflow-auto rounded-lg border border-workspace-border bg-workspace-elevated p-2.5">
+                {columns.map(({ name }, index) => (
+                  <label
+                    key={index}
+                    className="flex items-center gap-2 text-xs"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={!hidden.includes(index)}
+                      onChange={(event) =>
+                        setHidden(
+                          event.target.checked
+                            ? hidden.filter((item) => item !== index)
+                            : [...hidden, index],
+                        )
+                      }
+                      className="accent-workspace-emerald"
+                    />
+                    <span className="truncate" title={name}>
+                      {name}
+                    </span>
+                  </label>
+                ))}
+                {!columns.length && (
+                  <p className="text-xs text-workspace-muted">
+                    No columns loaded.
+                  </p>
+                )}
+              </div>
+            </details>
+            <button
+              type="button"
+              aria-pressed={showFilter}
+              onClick={() => setShowFilter(!showFilter)}
+              className={secondaryButton}
+            >
+              <Filter size={13} /> Filter{filters?.length ? " (1)" : ""}
+            </button>
+            <details className="relative">
+              <summary
+                className={`cursor-pointer list-none [&::-webkit-details-marker]:hidden ${secondaryButton}`}
+              >
+                <ArrowDownUp size={13} /> Sort
+              </summary>
+              <div className="absolute top-full right-0 z-20 mt-1 grid w-44 gap-2 rounded-lg border border-workspace-border bg-workspace-elevated p-2">
+                <select
+                  aria-label="Sort preview column"
+                  value={sort.column}
+                  className={fieldControl}
+                  onChange={(event) => {
+                    setSort({ ...sort, column: event.target.value });
+                    setOffsets([0]);
+                  }}
+                >
+                  <option value="">Default order</option>
+                  {columns.map(({ name }) => (
+                    <option key={name}>{name}</option>
+                  ))}
+                </select>
+                <label className="flex items-center gap-2 text-xs">
                   <input
                     type="checkbox"
-                    checked={!hidden.includes(index)}
-                    onChange={(event) =>
-                      setHidden(
-                        event.target.checked
-                          ? hidden.filter((item) => item !== index)
-                          : [...hidden, index],
-                      )
-                    }
+                    checked={sort.descending}
                     className="accent-workspace-emerald"
+                    onChange={(event) => {
+                      setSort({ ...sort, descending: event.target.checked });
+                      setOffsets([0]);
+                    }}
                   />
-                  <span className="truncate" title={name}>
-                    {name}
-                  </span>
+                  Descending
                 </label>
-              ))}
-              {!result?.columns.length && (
-                <p className="text-xs text-workspace-secondary">
-                  No columns loaded.
-                </p>
-              )}
-            </div>
-          </details>
-          <button
-            type="button"
-            aria-pressed={filter !== undefined}
-            onClick={() => setFilter(filter === undefined ? "" : undefined)}
-            className={secondaryButton}
-          >
-            <Filter size={13} /> Filter
-          </button>
-          <details className="relative">
-            <summary
-              className={`cursor-pointer list-none [&::-webkit-details-marker]:hidden ${secondaryButton}`}
+              </div>
+            </details>
+          </div>
+        )}
+      </div>
+      {panel === "structure" ? (
+        <TableInspector
+          key={requestKey}
+          id={id}
+          database={database}
+          object={object}
+        />
+      ) : (
+        <>
+          {showFilter && (
+            <form
+              className="flex flex-wrap gap-2 border-b border-workspace-border p-2.5"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!filterColumn) return;
+                setFilters([{ column: filterColumn, operator, value: draft }]);
+                setOffsets([0]);
+              }}
             >
-              <ArrowDownUp size={13} /> Sort
-            </summary>
-            <div className="absolute top-full right-0 z-10 mt-1 grid w-44 gap-2 rounded-lg border border-workspace-border bg-workspace-elevated p-2">
               <select
-                aria-label="Sort preview column"
-                value={sort.column}
+                aria-label="Filter column"
+                value={filterColumn}
+                onChange={(event) => setFilterColumn(event.target.value)}
+                className={fieldControl}
+              >
+                <option value="">Choose a column</option>
+                {columns.map(({ name }) => (
+                  <option key={name}>{name}</option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter operator"
+                value={operator}
                 onChange={(event) =>
-                  setSort({ ...sort, column: Number(event.target.value) })
+                  setOperator(event.target.value as typeof operator)
                 }
                 className={fieldControl}
               >
-                <option value={-1}>Default order</option>
-                {result?.columns.map((column, index) => (
-                  <option key={index} value={index}>
-                    {column}
-                  </option>
-                ))}
+                <option value="contains">Contains</option>
+                <option value="eq">Equals</option>
+                <option value="is_null">Is NULL</option>
+                <option value="is_not_null">Is not NULL</option>
               </select>
-              <label className="flex items-center gap-2 text-xs">
+              {!operator.startsWith("is_") && (
                 <input
-                  type="checkbox"
-                  checked={sort.descending}
-                  onChange={(event) =>
-                    setSort({ ...sort, descending: event.target.checked })
-                  }
-                  className="accent-workspace-emerald"
-                />{" "}
-                Descending
-              </label>
+                  type="search"
+                  aria-label="Filter value"
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                  className={fieldControl}
+                />
+              )}
+              <button
+                type="submit"
+                disabled={!filterColumn}
+                className={secondaryButton}
+              >
+                Apply
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFilters(undefined);
+                  setDraft("");
+                  setOffsets([0]);
+                }}
+                className={secondaryButton}
+              >
+                Clear
+              </button>
+            </form>
+          )}
+          {error ? (
+            <div className="p-3">
+              <Feedback message={error} error />
             </div>
-          </details>
-          <button
-            type="button"
-            disabled={!result || columns.length === 0 || exporting}
-            onClick={() => void exportRows()}
-            className={`disabled:opacity-50 ${secondaryButton}`}
-          >
-            <Download size={13} /> {exporting ? "Exporting…" : "Export CSV"}
-          </button>
-        </div>
-      </div>
-      {filter !== undefined && (
-        <div className="border-b border-workspace-border p-2.5">
-          <input
-            autoFocus
-            type="search"
-            aria-label="Filter loaded rows"
-            placeholder="Filter loaded rows..."
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-            className={fieldControl}
-          />
-        </div>
-      )}
-      {notice && (
-        <div className="p-2.5">
-          <Feedback message={notice.text} error={notice.error} />
-        </div>
-      )}
-      {loading ? (
-        <p role="status" className="p-5 text-sm text-workspace-secondary">
-          Loading table preview…
-        </p>
-      ) : (
-        result && (
-          <>
-            <ResultTable
-              result={{ ...result, rows }}
-              label="Table preview"
-              columns={columns}
-            />
-            <p className="border-t border-workspace-border px-3 py-2 text-[11px] text-workspace-secondary">
-              {rows.length} of {result.rows.length} loaded rows
-              {result.truncated ? " · Preview size limit reached" : ""}
+          ) : result ? (
+            <>
+              <ResultTable
+                key={requestKey}
+                result={result}
+                label="Table preview"
+                offset={offset}
+                columns={result.columns.flatMap((_, index) =>
+                  hidden.includes(index) ? [] : [index],
+                )}
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-workspace-border p-2 text-xs">
+                <span className="text-workspace-secondary">
+                  {result.rows.length
+                    ? `Rows ${offset + 1}–${offset + result.rows.length}`
+                    : "0 rows"}{" "}
+                  · {result.elapsedMs} ms
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    className={secondaryButton}
+                    disabled={offsets.length < 2}
+                    onClick={() => setOffsets(offsets.slice(0, -1))}
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    className={secondaryButton}
+                    disabled={!result.hasMore}
+                    onClick={() =>
+                      setOffsets([...offsets, offset + result.rows.length])
+                    }
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <p role="status" className="p-5 text-sm text-workspace-secondary">
+              Loading table preview…
             </p>
-          </>
-        )
+          )}
+        </>
       )}
     </>
   );
 }
 
 export default function DataExplorerPage() {
-  const { profiles, refresh } = useDatabaseWorkspace();
+  const { profiles } = useDatabaseWorkspace();
   const catalog = useCatalog();
   const [schema, setSchema] = useState("");
   const [tabs, setTabs] = useState<DatabaseObject[]>([]);
   const [tabsScope, setTabsScope] = useState("");
   const [activeKey, setActiveKey] = useState("");
   const [search, setSearch] = useState("");
-  const [previews, setPreviews] = useState<
-    Record<string, { key: string; result?: QueryOutput; error?: string }>
-  >({});
-  const [versions, setVersions] = useState<Record<string, number>>({});
   const connectionInput = useRef<HTMLSelectElement>(null);
   const objectSearch = useRef<HTMLInputElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -298,70 +422,11 @@ export default function DataExplorerPage() {
   const openTabs = tabsScope === scopeKey ? tabs : [];
   const activeTab = openTabs.find((tab) => tableTabKey(tab) === activeKey);
   const activeTabKey = activeTab ? tableTabKey(activeTab) : "";
-  const activeSchema = activeTab?.schema ?? "";
-  const activeTable = activeTab?.name ?? "";
-  const activeVersion = versions[activeTabKey] ?? 0;
-  const activePreviewKey = activeTab
-    ? JSON.stringify([scopeKey, activeSchema, activeTable, activeVersion])
-    : "";
   const connectionId = connection?.id;
   const database = catalog.database;
-  const sqlite = connection?.config.engine === "sqlite";
-
-  useEffect(() => {
-    setTabs([]);
-    setTabsScope(scopeKey);
-    setActiveKey("");
-    setPreviews({});
-    setVersions({});
-    setSchema("");
-  }, [scopeKey]);
-
-  useEffect(() => {
-    if (!connectionId || !activeTabKey || !activeSchema || !activeTable) return;
-    if (previews[activeTabKey]?.key === activePreviewKey) return;
-    let live = true;
-    void databaseService
-      .preview(connectionId, sqlite ? undefined : database, {
-        schema: activeSchema,
-        name: activeTable,
-        kind: "",
-      })
-      .then(
-        (result) => {
-          if (live) {
-            setPreviews((current) => ({
-              ...current,
-              [activeTabKey]: { key: activePreviewKey, result },
-            }));
-            void refresh();
-          }
-        },
-        (error) => {
-          if (live)
-            setPreviews((current) => ({
-              ...current,
-              [activeTabKey]: {
-                key: activePreviewKey,
-                error: operationMessage(error, "Could not preview this table."),
-              },
-            }));
-        },
-      );
-    return () => {
-      live = false;
-    };
-  }, [
-    activePreviewKey,
-    activeTabKey,
-    connectionId,
-    database,
-    activeSchema,
-    activeTable,
-    sqlite,
-    refresh,
-    previews,
-  ]);
+  const selectedSchema = catalog.schemas.includes(schema) ? schema : "";
+  const [openSchemas, setOpenSchemas] = useState<string[]>([]);
+  const [searchAll, setSearchAll] = useState(false);
 
   function openTab(object: DatabaseObject) {
     const next = openTableTab(openTabs, object);
@@ -375,23 +440,6 @@ export default function DataExplorerPage() {
     setTabsScope(scopeKey);
     setTabs(next.tabs);
     setActiveKey(next.activeKey);
-    setPreviews((current) => {
-      const updated = { ...current };
-      delete updated[key];
-      return updated;
-    });
-    setVersions((current) => {
-      const updated = { ...current };
-      delete updated[key];
-      return updated;
-    });
-  }
-
-  function refreshTab(key: string) {
-    setVersions((current) => ({
-      ...current,
-      [key]: (current[key] ?? 0) + 1,
-    }));
   }
 
   useEffect(() => {
@@ -458,7 +506,9 @@ export default function DataExplorerPage() {
     setObjectsWidth(clampObjectsPanelWidth(next, containerWidth));
   }
 
-  const groups = catalog.schemas.filter((name) => !schema || name === schema);
+  const groups = catalog.schemas.filter(
+    (name) => !selectedSchema || name === selectedSchema,
+  );
   const found = search.trim().toLowerCase();
 
   return (
@@ -469,12 +519,38 @@ export default function DataExplorerPage() {
     >
       <DatabaseSelectors
         catalog={catalog}
-        schema={schema}
-        setSchema={setSchema}
+        schema={selectedSchema}
+        setSchema={(name) => {
+          setSchema(name);
+          if (name) catalog.loadSchema(name);
+        }}
         labels
         connectionRef={connectionInput}
       />
-      {catalog.error && <Feedback message={catalog.error} error />}
+      {catalog.error && (
+        <div className="flex items-center gap-2">
+          <Feedback message={catalog.error} error />
+          <button
+            type="button"
+            className={secondaryButton}
+            onClick={catalog.retry}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {connection &&
+        !catalog.connected &&
+        !catalog.opening &&
+        !catalog.error && (
+          <button
+            type="button"
+            className={`w-fit ${secondaryButton}`}
+            onClick={catalog.retry}
+          >
+            Connect
+          </button>
+        )}
       <div
         ref={gridRef}
         className={`flex min-h-0 grow flex-col gap-2.5 @min-[43rem]:flex-row @min-[43rem]:gap-0 ${
@@ -500,10 +576,36 @@ export default function DataExplorerPage() {
               type="search"
               placeholder="Search schemas, tables..."
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setSearchAll(false);
+              }}
               className={`w-full pl-8 text-[11px] ${fieldControl}`}
             />
           </label>
+          {catalog.connected && (
+            <div className="mt-2 flex flex-wrap gap-1">
+              <button
+                type="button"
+                onClick={catalog.reload}
+                className={secondaryButton}
+              >
+                <RefreshCw size={13} /> Refresh schema
+              </button>
+              {found && !searchAll && (
+                <button
+                  type="button"
+                  className={secondaryButton}
+                  onClick={() => {
+                    setSearchAll(true);
+                    groups.forEach((name) => catalog.loadSchema(name));
+                  }}
+                >
+                  Search all schemas
+                </button>
+              )}
+            </div>
+          )}
           {catalog.loading ? (
             <p
               role="status"
@@ -521,9 +623,12 @@ export default function DataExplorerPage() {
                 </p>
               )}
               {groups.map((name) => {
-                const items = catalog.objects.filter(
-                  (object) => object.schema === name,
-                );
+                const loaded = catalog.schemaObjects(name);
+                const items = loaded?.data ?? [];
+                const expanded =
+                  openSchemas.includes(name) ||
+                  selectedSchema === name ||
+                  searchAll;
                 const filtered =
                   !found || name.toLowerCase().includes(found)
                     ? items
@@ -533,17 +638,24 @@ export default function DataExplorerPage() {
                 if (
                   found &&
                   !name.toLowerCase().includes(found) &&
+                  loaded?.data &&
                   !filtered.length
                 )
                   return null;
                 return (
                   <details
-                    key={`${scopeKey}/${name}/${Boolean(found)}`}
-                    open={
-                      found || schema === name || groups.length === 1
-                        ? true
-                        : undefined
-                    }
+                    key={`${scopeKey}/${catalog.generation}/${name}/${Boolean(found)}`}
+                    open={expanded}
+                    onToggle={(event) => {
+                      const open = event.currentTarget.open;
+                      if (open) catalog.loadSchema(name);
+                      if (open !== expanded)
+                        setOpenSchemas((current) =>
+                          open
+                            ? [...new Set([...current, name])]
+                            : current.filter((item) => item !== name),
+                        );
+                    }}
                   >
                     <summary
                       className={`flex cursor-pointer list-none items-center gap-1.5 rounded-md px-1.5 py-2 text-xs hover:bg-workspace-elevated [&::-webkit-details-marker]:hidden ${controlFocus}`}
@@ -555,9 +667,32 @@ export default function DataExplorerPage() {
                       />
                       <span className="min-w-0 truncate">{name}</span>
                       <span className="text-[10px] text-workspace-muted">
-                        ({filtered.length})
+                        {loaded?.data && `(${filtered.length})`}
                       </span>
                     </summary>
+                    {expanded && !loaded?.data && (
+                      <div className="p-2 text-xs text-workspace-secondary">
+                        {loaded?.error ? (
+                          <>
+                            <Feedback message={loaded.error} error />
+                            <button
+                              type="button"
+                              className={secondaryButton}
+                              onClick={() => catalog.loadSchema(name, true)}
+                            >
+                              Retry
+                            </button>
+                          </>
+                        ) : (
+                          "Loading objects…"
+                        )}
+                      </div>
+                    )}
+                    {loaded?.data && !filtered.length && (
+                      <p className="p-2 text-xs text-workspace-muted">
+                        No matching objects.
+                      </p>
+                    )}
                     <ul className="ml-3">
                       {filtered.map((item) => (
                         <li key={tableTabKey(item)}>
@@ -710,34 +845,19 @@ export default function DataExplorerPage() {
           ) : openTabs.length ? (
             openTabs.map((tab) => {
               const key = tableTabKey(tab);
-              const version = versions[key] ?? 0;
-              const previewKey = JSON.stringify([
-                scopeKey,
-                tab.schema,
-                tab.name,
-                version,
-              ]);
-              const preview = previews[key];
-              const match = preview?.key === previewKey ? preview : undefined;
+              const active = key === activeTabKey;
               return (
                 <div
                   key={key}
-                  className={
-                    key === activeTabKey
-                      ? "flex min-h-0 flex-1 flex-col"
-                      : "hidden"
-                  }
+                  className={active ? "flex min-h-0 flex-1 flex-col" : "hidden"}
                 >
-                  <Preview
-                    object={tab}
-                    result={match?.result}
-                    loading={!match}
-                    refresh={() => refreshTab(key)}
-                  />
-                  {match?.error && (
-                    <div className="p-3">
-                      <Feedback message={match.error} error />
-                    </div>
+                  {connectionId && catalog.connected && (
+                    <Preview
+                      object={tab}
+                      id={connectionId}
+                      database={database}
+                      visible={active}
+                    />
                   )}
                 </div>
               );
@@ -749,7 +869,7 @@ export default function DataExplorerPage() {
                 title="Select a table or view"
                 description="Choose a database object to preview its records."
               >
-                {catalog.objects.length === 0 && (
+                {catalog.schemas.length === 0 && (
                   <button
                     type="button"
                     onClick={catalog.reload}

@@ -135,29 +135,154 @@ export interface WorkspaceData {
   connections: ConnectionProfile[];
   recentConnections: ConnectionHistoryEntry[];
   activeSessions: SessionInfo[];
-  queryHistory: { executedAt: string }[];
+  queryHistory: QueryHistoryEntry[];
+  queryActivity?: string[];
   engines: EngineDefinition[];
 }
 
 export interface DatabaseObject {
+  id?: string;
   schema: string;
   name: string;
   kind: string;
+  detail?: string | null;
 }
 
-export interface QueryOutput {
-  columns: string[];
-  rows: (string | null)[][];
-  affectedRows: number;
+export interface QueryHistoryEntry {
+  id: string;
+  connectionId: string | null;
+  connectionName: string | null;
+  database: string | null;
+  schema: string | null;
+  sql: string;
+  executedAt: string;
   elapsedMs: number;
+  status: string;
+  returnedRows: number;
+  affectedRows: number;
+  errorCode: string | null;
+}
+
+export interface HistoryPreferences {
+  enabled: boolean;
+  maxEntries: number;
+  retentionDays: number;
+  includeCounts: boolean;
+}
+
+export type DbValue =
+  | { kind: "null" }
+  | { kind: "bool"; value: boolean }
+  | { kind: "binary"; byteLength: number; previewBase64: string }
+  | { kind: "text"; value: string; truncated: boolean; length: number }
+  | { kind: "other"; value: string; typeName: string }
+  | {
+      kind:
+        | "integer"
+        | "float"
+        | "decimal"
+        | "json"
+        | "timestamp"
+        | "date"
+        | "time"
+        | "uuid";
+      value: string;
+    };
+
+export interface ColumnMeta {
+  name: string;
+  typeName: string;
+}
+
+export interface ResultData {
+  columns: ColumnMeta[];
+  rows: DbValue[][];
+  elapsedMs: number;
+}
+
+export interface StatementResult extends ResultData {
+  index: number;
+  affectedRows: number;
+  truncated: boolean;
+  command: string;
+}
+
+export interface QueryOutput extends ResultData {
+  executionId: string;
+  provenance?: {
+    connectionId: string;
+    database: string;
+    schema: string | null;
+    environment: Environment;
+    executedAt: string;
+    explained: boolean;
+  };
+  statements: StatementResult[];
+  affectedRows: number;
   truncated: boolean;
 }
 
 export interface QueryInput {
   id: string;
-  operationId: string;
+  executionId: string;
   database?: string;
   schema?: string;
   sql: string;
   explain: boolean;
+  confirmed?: boolean;
+  maxRows?: number;
+  timeoutMs?: number;
+}
+
+export interface BrowseOptions {
+  offset?: number;
+  limit?: number;
+  filters?: {
+    column: string;
+    operator: "contains" | "eq" | "is_null" | "is_not_null";
+    value?: string;
+  }[];
+  sort?: { column: string; descending: boolean }[];
+}
+
+export interface BrowseResult extends ResultData {
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+}
+
+export interface TransactionStatus {
+  active: boolean;
+  database: string | null;
+  readOnly: boolean;
+  aborted: boolean;
+}
+
+export interface TableStructure {
+  object: { database: string; schema: string; name: string; kind: string };
+  columns: {
+    name: string;
+    dataType: string;
+    nullable: boolean;
+    defaultValue: string | null;
+    isPrimaryKey: boolean;
+  }[];
+  constraints: { name: string; kind: string; definition: string }[];
+  indexes: { name: string; definition: string }[];
+  relationships: {
+    id: string;
+    constraintName: string;
+    sourceSchema: string;
+    sourceTable: string;
+    sourceColumns: string[];
+    targetSchema: string;
+    targetTable: string;
+    targetColumns: string[];
+  }[];
+  statistics: {
+    estimatedRows: number | null;
+    totalBytes: number | null;
+    lastAnalyze: string | null;
+  };
+  definition: string | null;
 }

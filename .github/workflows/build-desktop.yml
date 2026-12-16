@@ -54,6 +54,8 @@ jobs:
           workspaces: src-tauri -> target
           key: ${{ matrix.target }}
       - run: npm ci
+      - run: npm run lint
+      - run: npm run format:check
       - run: npm run build
       - run: npm test
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
@@ -73,9 +75,43 @@ jobs:
             src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
             LICENSE
 
+  postgres-integration:
+    name: PostgreSQL 16 integration
+    runs-on: ubuntu-22.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: rowbeacon_test
+          POSTGRES_USER: rowbeacon_test
+          POSTGRES_PASSWORD: rowbeacon_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rowbeacon_test -d rowbeacon_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      ROWBEACON_POSTGRES_URL: postgresql://rowbeacon_test:rowbeacon_test@127.0.0.1:5432/rowbeacon_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libssl-dev build-essential postgresql-client
+      - run: psql "$ROWBEACON_POSTGRES_URL" -v ON_ERROR_STOP=1 -f tests/postgres/init.sql
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
   release:
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
-    needs: build
+    needs: [build, postgres-integration]
     runs-on: ubuntu-latest
     permissions:
       contents: write

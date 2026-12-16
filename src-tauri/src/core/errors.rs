@@ -24,6 +24,14 @@ pub enum ErrorCode {
     SessionNotFound,
     SessionAlreadyExists,
     NotInitialized,
+    QueryCancelled,
+    QueryTimeout,
+    QueryFailed,
+    ReadOnlyConnection,
+    ConnectionLost,
+    TransactionError,
+    DatabaseObjectNotFound,
+    ExportFailed,
     InternalError,
 }
 
@@ -60,6 +68,14 @@ impl ErrorCode {
             ErrorCode::SessionNotFound => "SESSION_NOT_FOUND",
             ErrorCode::SessionAlreadyExists => "SESSION_ALREADY_EXISTS",
             ErrorCode::NotInitialized => "NOT_INITIALIZED",
+            ErrorCode::QueryCancelled => "QUERY_CANCELLED",
+            ErrorCode::QueryTimeout => "QUERY_TIMEOUT",
+            ErrorCode::QueryFailed => "QUERY_FAILED",
+            ErrorCode::ReadOnlyConnection => "READ_ONLY_CONNECTION",
+            ErrorCode::ConnectionLost => "CONNECTION_LOST",
+            ErrorCode::TransactionError => "TRANSACTION_ERROR",
+            ErrorCode::DatabaseObjectNotFound => "DATABASE_OBJECT_NOT_FOUND",
+            ErrorCode::ExportFailed => "EXPORT_FAILED",
             ErrorCode::InternalError => "INTERNAL_ERROR",
         }
     }
@@ -80,6 +96,7 @@ impl AppError {
                     | ErrorCode::TlsError
                     | ErrorCode::CredentialStorageUnavailable
                     | ErrorCode::CredentialNotFound
+                    | ErrorCode::ConnectionLost
             ),
         }
     }

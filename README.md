@@ -4,7 +4,7 @@
 
 **Your SQL workspace, simplified.**
 
-A local-first desktop SQL client for connecting to databases, exploring data, and writing SQL with confidence.
+A local-first desktop workspace for investigating data, exploring schema relationships, and verifying SQL results.
 
 Windows · macOS · Linux (target platforms)
 
@@ -14,7 +14,7 @@ Windows · macOS · Linux (target platforms)
 
 </div>
 
-> **Development status:** RowBeacon is in early development. v0.2.0 adds the database foundation: local workspaces, secure credential storage, versioned migrations, live connection sessions, and a verified PostgreSQL adapter. Other engines and downloadable desktop releases are not yet established.
+> **Development status:** RowBeacon is in early development. v0.3.0 develops PostgreSQL workspace features for local data investigation. Release status and supported installers are listed on GitHub.
 
 ## What is RowBeacon?
 
@@ -28,7 +28,7 @@ The following relational database engines are on our roadmap.
 
 | Database | Status |
 | --- | --- |
-| [PostgreSQL](https://www.postgresql.org/) | Available in v0.2.0 (verified adapter) |
+| [PostgreSQL](https://www.postgresql.org/) | Supported in v0.3.0. Development and integration tests use PostgreSQL 16. |
 | [MySQL](https://www.mysql.com/) | Coming soon |
 | [MariaDB](https://mariadb.org/) | Coming soon |
 | [SQLite](https://sqlite.org/) | Coming soon |
@@ -36,30 +36,16 @@ The following relational database engines are on our roadmap.
 
 MongoDB and other non-relational engines are outside the current scope.
 
-### What works today
+### PostgreSQL workspace
 
-- Create local workspaces and store connection profiles in a migrated SQLite database.
-- Save connection passwords in the operating-system credential store, or keep them for the session only.
-- Test a real PostgreSQL connection and see server version, latency and SSL status.
-- Open, track and disconnect live sessions, with connection history recorded locally.
-- Explore PostgreSQL databases, schemas and tables, run SQL, and export results as CSV.
+- Save and test PostgreSQL profiles, including connection URLs, TLS settings, timeouts and operating-system credential storage.
+- Explore schemas, tables, views, materialized views, sequences and routines. Inspect table keys, relationships, constraints, indexes and statistics.
+- Browse bounded pages with server-side filters and sorting. Inspect cells, choose visible columns and copy values.
+- Execute SQL selections, supported scripts and explicit transactions. Cancel an individual execution and review its results and timing.
+- Export loaded results or selected rows to CSV or typed JSON using a local save dialog.
+- Reopen saved queries and local execution history in the editor. Configure retention and disable history recording.
 
-See [docs/database-foundation.md](docs/database-foundation.md) for the architecture, schema, limitations and next milestone.
-
-## Features
-
-Our planned workspace brings together:
-
-- **Connections:** Save database profiles, test connectivity, and organize environments.
-- **SQL Editor:** Write and review SQL in tabs, with syntax highlighting and structured results.
-- **Data Explorer:** Browse schemas, tables, views, columns, and relationships.
-- **Table previews:** Inspect, filter, sort, and paginate records.
-- **Saved queries and history:** Revisit useful SQL and previous executions.
-- **Appearance and preferences:** Customize the local desktop workspace.
-- **RowBeacon Assist:** Generate proposed SQL from natural-language questions, with explanations and explicit user review before execution.
-- **Database conversion:** Assess supported cross-engine mappings, preview compatibility issues, and validate copied data without modifying the source.
-
-These are product goals, not claims of features currently available on the default branch.
+See the [PostgreSQL connection guide](docs/postgresql.md), [v0.3 architecture and limitations](docs/database-engine.md), and [implementation plan](docs/v0.3.0-plan.md).
 
 ## Our approach to UX
 
@@ -75,11 +61,7 @@ The planned visual language uses a restrained dark palette, the Signal brand mar
 
 ## Privacy and security
 
-RowBeacon is designed as a local-first application. Planned safeguards include operating-system credential storage, read-only workflows by default, TLS verification, bounded results, and query timeouts.
-
-AI assistance will propose SQL for review rather than execute it autonomously. Database conversion will be limited to verified source and destination pairs.
-
-These safeguards must be implemented and tested before relying on RowBeacon with sensitive or production data.
+RowBeacon stores profiles, settings and query metadata locally and uses the operating-system credential store for saved passwords. New PostgreSQL profiles default to certificate and hostname verification. Production profiles run in PostgreSQL read-only transactions. See [Security](SECURITY.md) for trust boundaries and operational guidance.
 
 ## Download
 
@@ -127,13 +109,13 @@ cargo test --manifest-path src-tauri/Cargo.toml
 PostgreSQL integration tests need the Compose fixture and an explicit URL:
 
 ```bash
-docker compose -f docker-compose.test.yml up -d
+docker compose -f docker-compose.test.yml up --wait -d
 export ROWBEACON_POSTGRES_URL='postgres://rowbeacon_test:rowbeacon_test@localhost:5432/rowbeacon_test'
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml -- --nocapture
 docker compose -f docker-compose.test.yml down -v
 ```
 
-The fixture uses synthetic data only. Never point it at a database that holds real data.
+The fixture includes synthetic customers, orders, invoices, payments, transactions, support tickets and a 100,000-row pagination table. Compose initializes the data when it creates the test volume. The final command deletes that fixture volume. Use a different local port by setting `ROWBEACON_TEST_DB_PORT` and updating the URL.
 
 ## Project structure
 
@@ -153,9 +135,9 @@ The fixture uses synthetic data only. Never point it at a database that holds re
 - [x] Implement schema exploration and paginated table previews
 - [x] Implement SQL execution and query results
 - [ ] Add remaining planned database engines
-- [ ] Add RowBeacon Assist
-- [ ] Add validated cross-engine database conversion
-- [ ] Verify desktop packaging and publish releases
+- [ ] Build investigation workspaces with record identity, relationship traversal and query provenance
+- [ ] Add explicit evidence capture with reproducible result schemas
+- [ ] Verify and publish signed desktop installers
 
 ## Contributing
 
@@ -174,7 +156,7 @@ Include screenshots for interface changes. Use isolated test databases and never
 
 Use [GitHub Issues](https://github.com/baobab-software/row-beacon/issues) for bug reports, feature requests, and development discussions.
 
-More detailed user and developer documentation will be added as the application matures.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow and [the release notes](docs/v0.3.0-release.md) for milestone verification.
 
 ## License
 

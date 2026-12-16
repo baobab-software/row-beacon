@@ -1,12 +1,20 @@
+import type { QueryDraft } from "../settings/QueryTables";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppError,
+  BrowseOptions,
+  BrowseResult,
+  DbValue,
+  HistoryPreferences,
+  TableStructure,
+  TransactionStatus,
   ConnectionHistoryEntry,
   ConnectionInput,
   ConnectionProfile,
   DatabaseObject,
   EngineDefinition,
   ParsedConnectionUrl,
+  QueryHistoryEntry,
   QueryInput,
   QueryOutput,
   SessionInfo,
@@ -58,18 +66,63 @@ export const databaseService = {
   credentialsAvailable: () => invoke<boolean>("check_credential_availability"),
 
   databases: (id: string) => invoke<string[]>("list_databases", { id }),
-  objects: (id: string, database?: string) =>
-    invoke<{ schemas: string[]; objects: DatabaseObject[] }>(
-      "list_database_objects",
-      { id, database },
-    ),
-  preview: (id: string, database: string | undefined, table: DatabaseObject) =>
-    invoke<QueryOutput>("preview_table", {
-      input: { id, database, schema: table.schema, table: table.name },
+  schemas: (id: string, database: string) =>
+    invoke<string[]>("list_schemas", { id, database }),
+  objects: (id: string, database: string, schema: string) =>
+    invoke<DatabaseObject[]>("list_database_objects", { id, database, schema }),
+  preview: (
+    id: string,
+    database: string,
+    table: DatabaseObject,
+    options: BrowseOptions,
+  ) =>
+    invoke<BrowseResult>("preview_table", {
+      id,
+      request: {
+        ...options,
+        database,
+        schema: table.schema,
+        table: table.name,
+      },
     }),
+  structure: (id: string, database: string, table: DatabaseObject) =>
+    invoke<TableStructure>("describe_table", {
+      id,
+      database,
+      schema: table.schema,
+      table: table.name,
+    }),
+  requiresConfirmation: (sql: string, explain: boolean) =>
+    invoke<boolean>("query_needs_confirmation", { sql, explain }),
   run: (input: QueryInput) => invoke<QueryOutput>("run_query", { input }),
-  stop: (operationId: string) => invoke<void>("stop_query", { operationId }),
-  exportCsv: (csv: string) => invoke<boolean>("export_csv", { csv }),
+  stop: (operationId: string) => invoke<boolean>("stop_query", { operationId }),
+  transaction: (
+    id: string,
+    database: string,
+    action: "begin" | "commit" | "rollback" | "status",
+  ) => invoke<TransactionStatus>("query_transaction", { id, database, action }),
+  exportResults: (input: {
+    id: string;
+    format: "csv" | "json";
+    columns: string[];
+    rows: DbValue[][];
+  }) => invoke<boolean>("export_results", { input }),
+  cancelExport: (id: string) => invoke<void>("cancel_export", { id }),
+  savedQueries: (queries?: QueryDraft[]) =>
+    invoke<QueryDraft[]>("saved_queries", { queries }),
+  history: (filter: {
+    search: string;
+    connectionId?: string;
+    from?: string;
+    until?: string;
+    offset: number;
+  }) =>
+    invoke<{ rows: QueryHistoryEntry[]; total: number }>("list_query_history", {
+      filter,
+    }),
+  deleteHistory: (id?: string) => invoke<void>("delete_query_history", { id }),
+  historyPreferences: (preferences?: HistoryPreferences) =>
+    invoke<HistoryPreferences>("query_history_preferences", { preferences }),
 };
 
 function asAppError(error: unknown): AppError | undefined {

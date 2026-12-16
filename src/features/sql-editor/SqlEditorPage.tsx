@@ -12,7 +12,7 @@ import {
   Table2,
   X,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   controlFocus,
   NewConnectionButton,
@@ -23,12 +23,18 @@ import {
   Feedback,
   primaryButton,
   workspacePanel,
+  WorkspaceDialog,
+  fieldControl,
 } from "../../components/ui/WorkspaceControls";
 import { useDatabaseWorkspace } from "../database/context";
 import { DatabaseSelectors } from "../database/DatabaseSelectors";
 import { ResultTable } from "../database/ResultTable";
 import { databaseService, operationMessage } from "../database/service";
-import type { QueryOutput } from "../database/types";
+import type {
+  QueryOutput,
+  QueryInput,
+  TransactionStatus,
+} from "../database/types";
 import { useCatalog } from "../database/useCatalog";
 import { SqlInput } from "./SqlInput";
 
@@ -43,22 +49,108 @@ type QueryTab = {
   error?: boolean;
 };
 
-export default function SqlEditorPage({ visible }: { visible: boolean }) {
+export interface OpenQuery {
+  key: string;
+  sql: string;
+  connectionId?: string | null;
+  database?: string | null;
+  schema?: string | null;
+}
+
+export default function SqlEditorPage({
+  visible,
+  openQuery,
+}: {
+  visible: boolean;
+  openQuery?: OpenQuery;
+}) {
   const workspace = useDatabaseWorkspace();
   const catalog = useCatalog(visible);
   const [tabs, setTabs] = useState<QueryTab[]>([{ id: 1, sql: "" }]);
   const [active, setActive] = useState(1);
   const [tabPanel, setTabPanel] = useState<OutputTab>("Results");
   const [schemaChoice, setSchemaChoice] = useState({ key: "", name: "" });
-  const [operation, setOperation] = useState<string>();
+  const [operations, setOperations] = useState<Record<number, string>>({});
+  const [pending, setPending] = useState<{
+    input: QueryInput;
+    tab: number;
+    source: string;
+  }>();
+  const [transaction, setTransaction] = useState<{
+    key: string;
+    status: TransactionStatus;
+  }>();
+  const [transactionBusy, setTransactionBusy] = useState(false);
+  const [maxRows, setMaxRows] = useState(500);
+  const [resultSet, setResultSet] = useState<number>();
   const connectionInput = useRef<HTMLSelectElement>(null);
   const editor = useRef<EditorView>(null);
   const nextTab = useRef(2);
-  const activeJob = useRef<string | null>(null);
+  const activeJobs = useRef(new Set<number>());
+  const lastOpened = useRef<string>(undefined);
   const tab = tabs.find((item) => item.id === active) ?? tabs[0];
   const schemaKey = JSON.stringify([catalog.profile?.id, catalog.database]);
   const schema = schemaChoice.key === schemaKey ? schemaChoice.name : "";
-  const result = tabPanel === "Explain" ? tab.plan : tab.result;
+  const output = tabPanel === "Explain" ? tab.plan : tab.result;
+  const statementResult =
+    resultSet === undefined ? undefined : output?.statements[resultSet];
+  const result =
+    statementResult && output ? { ...output, ...statementResult } : output;
+  const operation = operations[tab.id];
+  const transactionStatus =
+    transaction?.key === schemaKey ? transaction.status : undefined;
+
+  const selectDatabase = catalog.selectDatabase;
+  const profileId = catalog.profile?.id;
+  useEffect(() => {
+    if (!openQuery || lastOpened.current === openQuery.key) return;
+    lastOpened.current = openQuery.key;
+    const id = nextTab.current++;
+    setTabs((current) => [...current, { id, sql: openQuery.sql }]);
+    setActive(id);
+    setTabPanel("Results");
+    setResultSet(undefined);
+    if (openQuery.connectionId === profileId && openQuery.database) {
+      selectDatabase(openQuery.database);
+      setSchemaChoice({
+        key: JSON.stringify([profileId, openQuery.database]),
+        name: openQuery.schema ?? "",
+      });
+    }
+  }, [openQuery, profileId, selectDatabase]);
+
+  async function changeTransaction(
+    action: "begin" | "commit" | "rollback" | "status",
+  ) {
+    const id = catalog.profile?.id;
+    if (!id) return;
+    if (action !== "status") setTransactionBusy(true);
+    try {
+      const status = await databaseService.transaction(
+        id,
+        catalog.database,
+        action,
+      );
+      setTransaction({ key: schemaKey, status });
+      if (action !== "status")
+        updateTab(tab.id, {
+          message: status.active
+            ? "Transaction started."
+            : status.aborted
+              ? "Transaction rolled back."
+              : "Transaction committed.",
+          error: false,
+        });
+    } catch (error) {
+      if (action !== "status")
+        updateTab(tab.id, {
+          message: operationMessage(error, "Transaction action failed."),
+          error: true,
+        });
+    } finally {
+      if (action !== "status") setTransactionBusy(false);
+    }
+  }
 
   function updateTab(id: number, changes: Partial<QueryTab>) {
     setTabs((current) =>
@@ -86,7 +178,14 @@ export default function SqlEditorPage({ visible }: { visible: boolean }) {
   }
 
   async function run(explain = false) {
-    if (!catalog.profile || activeJob.current) return;
+    if (
+      !catalog.profile ||
+      !catalog.connected ||
+      activeJobs.current.has(tab.id) ||
+      pending ||
+      transactionBusy
+    )
+      return;
     const targetTab = tab.id;
     const state = editor.current?.state;
     const selected = state
@@ -100,33 +199,47 @@ export default function SqlEditorPage({ visible }: { visible: boolean }) {
       editor.current?.focus();
       return;
     }
-    const operationId = crypto.randomUUID();
-    activeJob.current = operationId;
-    setOperation(operationId);
+    const input = {
+      id: catalog.profile.id,
+      executionId: crypto.randomUUID(),
+      database: catalog.database || undefined,
+      schema: schema || undefined,
+      maxRows,
+      sql: statement,
+      explain,
+    };
+    const source = [catalog.profile.name, catalog.database]
+      .filter(Boolean)
+      .join(" · ");
+    activeJobs.current.add(targetTab);
+    try {
+      if (await databaseService.requiresConfirmation(statement, explain)) {
+        setPending({ input, tab: targetTab, source });
+        return;
+      }
+      await execute(input, targetTab, source);
+    } catch (error) {
+      updateTab(targetTab, {
+        message: operationMessage(error, "Could not prepare the query."),
+        error: true,
+      });
+    } finally {
+      activeJobs.current.delete(targetTab);
+    }
+  }
+
+  async function execute(input: QueryInput, targetTab: number, source: string) {
+    const { explain, executionId } = input;
+    setOperations((current) => ({ ...current, [targetTab]: executionId }));
     updateTab(targetTab, {
       message: "Running query…",
       error: false,
       ...(explain ? { plan: undefined } : { result: undefined }),
     });
+    setResultSet(undefined);
     setTabPanel(explain ? "Explain" : "Results");
     try {
-      const output = await databaseService.run({
-        id: catalog.profile.id,
-        operationId,
-        database:
-          catalog.profile.config.engine === "sqlite"
-            ? undefined
-            : catalog.database || undefined,
-        schema:
-          catalog.profile.config.engine === "postgresql"
-            ? schema || undefined
-            : undefined,
-        sql: statement,
-        explain,
-      });
-      const source = [catalog.profile.name, catalog.database]
-        .filter(Boolean)
-        .join(" · ");
+      const output = await databaseService.run(input);
       const runResult = { ...output, source };
       updateTab(targetTab, {
         ...(explain ? { plan: runResult } : { result: runResult }),
@@ -134,15 +247,19 @@ export default function SqlEditorPage({ visible }: { visible: boolean }) {
           ? "Query plan received."
           : `Query completed in ${output.elapsedMs} ms.`,
       });
-      void workspace.refresh();
     } catch (failure) {
       updateTab(targetTab, {
         message: operationMessage(failure, "The query failed."),
         error: true,
       });
     } finally {
-      activeJob.current = null;
-      setOperation(undefined);
+      setOperations((current) => {
+        const next = { ...current };
+        delete next[targetTab];
+        return next;
+      });
+      void workspace.refresh();
+      if (transactionStatus?.active) void changeTransaction("status");
     }
   }
 
@@ -164,15 +281,83 @@ export default function SqlEditorPage({ visible }: { visible: boolean }) {
       aria-label="SQL Editor"
       className="flex min-h-[calc(100dvh_-_8.375rem)] min-w-0 flex-col gap-3.5"
     >
+      {pending && (
+        <WorkspaceDialog
+          title="Confirm SQL execution"
+          description={`Review this statement or script before running it on ${pending.source}.`}
+          close={() => setPending(undefined)}
+        >
+          <div className="grid gap-3 p-4">
+            <pre className="max-h-52 overflow-auto whitespace-pre-wrap rounded bg-workspace-elevated p-3 text-xs">
+              {pending.input.sql}
+            </pre>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                className={secondaryButton}
+                onClick={() => setPending(undefined)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={primaryButton}
+                onClick={() => {
+                  const request = pending;
+                  setPending(undefined);
+                  activeJobs.current.add(request.tab);
+                  void execute(
+                    { ...request.input, confirmed: true },
+                    request.tab,
+                    request.source,
+                  ).finally(() => activeJobs.current.delete(request.tab));
+                }}
+              >
+                Run SQL
+              </button>
+            </div>
+          </div>
+        </WorkspaceDialog>
+      )}
       <DatabaseSelectors
         catalog={catalog}
         schema={schema}
         setSchema={(name) => setSchemaChoice({ key: schemaKey, name })}
         allowSchema={catalog.profile?.config.engine === "postgresql"}
-        disabled={Boolean(operation)}
+        disabled={
+          Boolean(operation) ||
+          Boolean(transactionStatus?.active) ||
+          transactionBusy
+        }
         connectionRef={connectionInput}
       />
-      {catalog.error && <Feedback message={catalog.error} error />}
+      {catalog.error && (
+        <div className="flex items-center gap-2">
+          <Feedback message={catalog.error} error />
+          <button
+            type="button"
+            className={secondaryButton}
+            onClick={catalog.retry}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {catalog.profile &&
+        !catalog.connected &&
+        !catalog.opening &&
+        !catalog.error && (
+          <button
+            type="button"
+            className={`w-fit ${secondaryButton}`}
+            onClick={catalog.retry}
+          >
+            Connect
+          </button>
+        )}
+      {catalog.profile?.environment === "production" && (
+        <p className="text-xs text-workspace-warning">Production · Read-only</p>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-workspace-border">
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5">
           {tabs.map(({ id }) => (
@@ -186,6 +371,7 @@ export default function SqlEditorPage({ visible }: { visible: boolean }) {
                 onClick={() => {
                   setActive(id);
                   setTabPanel("Results");
+                  setResultSet(undefined);
                 }}
                 className={`flex cursor-pointer items-center gap-1.5 px-2.5 py-2 text-xs font-semibold ${controlFocus}`}
               >
@@ -194,7 +380,7 @@ export default function SqlEditorPage({ visible }: { visible: boolean }) {
               <button
                 type="button"
                 aria-label={`Close Query ${id}`}
-                disabled={Boolean(operation)}
+                disabled={Boolean(operations[id])}
                 onClick={() => closeTab(id)}
                 className={`mr-1 grid size-6 cursor-pointer place-items-center rounded hover:bg-workspace-elevated disabled:opacity-35 ${controlFocus}`}
               >
@@ -212,11 +398,71 @@ export default function SqlEditorPage({ visible }: { visible: boolean }) {
             <Plus size={15} />
           </button>
         </div>
-        <div className="flex items-center gap-2 pb-1">
+        <div className="flex flex-wrap items-center gap-2 pb-1">
+          {catalog.connected && (
+            <>
+              <label className="flex items-center gap-1 text-xs text-workspace-secondary">
+                Row limit
+                <select
+                  className={fieldControl}
+                  value={maxRows}
+                  onChange={(event) => setMaxRows(Number(event.target.value))}
+                >
+                  {[100, 500, 1000, 5000].map((limit) => (
+                    <option key={limit} value={limit}>
+                      {limit}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {transactionStatus?.active ? (
+                <>
+                  <button
+                    type="button"
+                    className={secondaryButton}
+                    disabled={
+                      transactionBusy ||
+                      Boolean(Object.keys(operations).length) ||
+                      transactionStatus.aborted
+                    }
+                    onClick={() => void changeTransaction("commit")}
+                  >
+                    Commit
+                  </button>
+                  <button
+                    type="button"
+                    className={secondaryButton}
+                    disabled={
+                      transactionBusy || Boolean(Object.keys(operations).length)
+                    }
+                    onClick={() => void changeTransaction("rollback")}
+                  >
+                    Rollback
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className={secondaryButton}
+                  disabled={
+                    transactionBusy || Boolean(Object.keys(operations).length)
+                  }
+                  onClick={() => void changeTransaction("begin")}
+                >
+                  Begin transaction
+                </button>
+              )}
+            </>
+          )}
           <button
             type="button"
             title="Run selected SQL or the current tab (Ctrl/Cmd + Enter)"
-            disabled={!catalog.profile || Boolean(operation) || !tab.sql.trim()}
+            disabled={
+              !catalog.connected ||
+              Boolean(operation) ||
+              transactionBusy ||
+              !tab.sql.trim()
+            }
             onClick={() => void run()}
             className={primaryButton}
           >
@@ -235,6 +481,13 @@ export default function SqlEditorPage({ visible }: { visible: boolean }) {
         </div>
       </div>
 
+      {transactionStatus?.active && (
+        <p role="status" className="text-xs text-workspace-warning">
+          {transactionStatus.aborted
+            ? "Transaction aborted. Roll back to continue."
+            : `Transaction active on ${transactionStatus.database ?? "this database"}.`}
+        </p>
+      )}
       <SqlInput
         key={tab.id}
         value={tab.sql}
@@ -258,7 +511,10 @@ export default function SqlEditorPage({ visible }: { visible: boolean }) {
                 type="button"
                 key={label}
                 aria-pressed={tabPanel === label}
-                onClick={() => setTabPanel(label)}
+                onClick={() => {
+                  setTabPanel(label);
+                  setResultSet(undefined);
+                }}
                 className={`flex cursor-pointer items-center gap-1.5 border-b-2 px-2 py-2.5 text-xs whitespace-nowrap sm:px-3 ${tabPanel === label ? "border-workspace-accent text-workspace-text" : "border-transparent text-workspace-secondary"} ${controlFocus}`}
               >
                 <Icon size={15} />
@@ -299,8 +555,32 @@ export default function SqlEditorPage({ visible }: { visible: boolean }) {
           </div>
         ) : result ? (
           <>
+            {output && output.statements.length > 1 && (
+              <label className="flex items-center gap-2 p-2 text-xs">
+                Statement
+                <select
+                  className={fieldControl}
+                  value={resultSet ?? ""}
+                  onChange={(event) =>
+                    setResultSet(
+                      event.target.value
+                        ? Number(event.target.value)
+                        : undefined,
+                    )
+                  }
+                >
+                  <option value="">Latest result</option>
+                  {output.statements.map((item) => (
+                    <option key={item.index} value={item.index}>
+                      {item.index + 1}. {item.command}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             {result.columns.length > 0 ? (
               <ResultTable
+                key={`${result.executionId}/${resultSet ?? "latest"}`}
                 result={result}
                 label={tabPanel === "Explain" ? "Query plan" : "Query results"}
               />
@@ -347,7 +627,9 @@ export default function SqlEditorPage({ visible }: { visible: boolean }) {
               <button
                 type="button"
                 onClick={() => void run(true)}
-                disabled={!tab.sql.trim() || Boolean(operation)}
+                disabled={
+                  !catalog.connected || !tab.sql.trim() || Boolean(operation)
+                }
                 className={primaryButton}
               >
                 Explain selected SQL

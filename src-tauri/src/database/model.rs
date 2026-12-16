@@ -1,7 +1,4 @@
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
-
-pub type DbResult<T> = Result<T, String>;
 
 pub const DEFAULT_CONNECTION_TIMEOUT_MS: u32 = 10_000;
 pub const DEFAULT_QUERY_TIMEOUT_MS: u32 = 30_000;
@@ -172,24 +169,18 @@ impl ConnectionConfig {
     }
 
     /// Connectivity-relevant fields. Used to invalidate connection tests.
-    #[allow(dead_code)]
     pub fn same_endpoint(&self, previous: &Self) -> bool {
         self.engine == previous.engine
-            && self.host == previous.host
+            && self.host.trim() == previous.host.trim()
             && self.effective_port() == previous.effective_port()
-            && self.database == previous.database
-            && self.username == previous.username
+            && self.database.trim() == previous.database.trim()
+            && self.username.trim() == previous.username.trim()
             && self.ssl_mode == previous.ssl_mode
             && self.read_only == previous.read_only
+            && self.connection_timeout_ms == previous.connection_timeout_ms
+            && self.query_timeout_ms == previous.query_timeout_ms
             && self.file_path == previous.file_path
     }
-}
-
-/// A resolved connection target. The password is zeroed on drop.
-#[derive(Clone)]
-pub struct Target {
-    pub config: ConnectionConfig,
-    pub password: Zeroizing<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -198,48 +189,4 @@ pub struct ServerInfo {
     pub server_version: String,
     pub database_name: String,
     pub ssl_status: String,
-}
-
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueryOutput {
-    pub columns: Vec<String>,
-    pub rows: Vec<Vec<Option<String>>>,
-    pub affected_rows: u64,
-    pub elapsed_ms: u64,
-    pub truncated: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueryInput {
-    pub id: String,
-    pub operation_id: String,
-    pub database: Option<String>,
-    pub schema: Option<String>,
-    pub sql: String,
-    #[serde(default)]
-    pub explain: bool,
-}
-
-#[derive(Serialize)]
-pub struct DatabaseObject {
-    pub schema: String,
-    pub name: String,
-    pub kind: String,
-}
-
-#[derive(Serialize)]
-pub struct Catalog {
-    pub schemas: Vec<String>,
-    pub objects: Vec<DatabaseObject>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PreviewInput {
-    pub id: String,
-    pub database: Option<String>,
-    pub schema: String,
-    pub table: String,
 }
