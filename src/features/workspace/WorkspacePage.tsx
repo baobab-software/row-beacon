@@ -30,6 +30,9 @@ import type {
 import { toWorkspaceState } from "./workspaceState";
 
 const ConnectionsPage = lazy(() => import("../connections/ConnectionsPage"));
+const InvestigationsPage = lazy(
+  () => import("../investigations/InvestigationsPage"),
+);
 const SqlEditorPage = lazy(() => import("../sql-editor/SqlEditorPage"));
 const DataExplorerPage = lazy(
   () => import("../data-explorer/DataExplorerPage"),
@@ -246,6 +249,7 @@ export function WorkspacePage({
             </div>
           )}
           {route.path === "/data-explorer" && <DataExplorerPage />}
+          {route.path === "/investigations" && <InvestigationsPage />}
           {route.path === "/query-history" && (
             <div className="grid gap-3">
               <h1 className="text-[26px] font-semibold tracking-[-0.04em]">

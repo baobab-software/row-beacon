@@ -3,6 +3,7 @@ import { useDatabaseWorkspace } from "../../features/database/context";
 
 export const controlFocus =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-workspace-emerald";
+export const fieldControl = `h-9 min-w-0 rounded-[9px] border border-workspace-border bg-workspace-panel px-2.5 text-[13px] text-workspace-text placeholder:text-workspace-muted disabled:opacity-55 ${controlFocus}`;
 export const secondaryButton = `inline-flex min-h-8 items-center justify-center gap-1.5 rounded-[9px] border border-workspace-border px-3 text-xs font-semibold hover:bg-workspace-elevated ${controlFocus}`;
 
 interface IconButtonProps {

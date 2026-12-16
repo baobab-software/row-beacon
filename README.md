@@ -14,7 +14,7 @@ Windows · macOS · Linux (target platforms)
 
 </div>
 
-> **Development status:** RowBeacon is in early development. v0.3.0 develops PostgreSQL workspace features for local data investigation. Release status and supported installers are listed on GitHub.
+> **Development status:** RowBeacon is in early development. v0.4.0 adds a read-only investigation workspace to the PostgreSQL desktop client. Release status and supported installers are listed on GitHub.
 
 ## What is RowBeacon?
 
@@ -46,6 +46,10 @@ MongoDB and other non-relational engines are outside the current scope.
 - Reopen saved queries and local execution history in the editor. Configure retention and disable history recording.
 
 See the [PostgreSQL connection guide](docs/postgresql.md), [v0.3 architecture and limitations](docs/database-engine.md), and [implementation plan](docs/v0.3.0-plan.md).
+
+## Investigation workspace
+
+Investigations bring together scoped record search, relationship traversal, database event timelines, query executions, bookmarks, notes and findings. See the [investigation guide](docs/investigations.md) for the synthetic scenarios and the [v0.4 development notes](docs/v0.4.0-release.md) for release verification and remaining work.
 
 ## Our approach to UX
 

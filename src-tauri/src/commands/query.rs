@@ -158,6 +158,8 @@ pub async fn preview_table(
 #[serde(rename_all = "camelCase")]
 pub struct RunInput {
     id: String,
+    investigation_id: Option<String>,
+    investigation_query_name: Option<String>,
     #[serde(default)]
     confirmed: bool,
     #[serde(flatten)]
@@ -188,17 +190,32 @@ pub async fn run_query(
     input: RunInput,
 ) -> AppResult<QueryResult> {
     input.query.validate()?;
-    if !input.confirmed && requires_confirmation(&input.query.sql, input.query.explain) {
+    if input.investigation_id.is_none()
+        && !input.confirmed
+        && requires_confirmation(&input.query.sql, input.query.explain)
+    {
         return Err(AppError::validation(
             "Confirm execution of this statement or script before running it.",
         ));
     }
     let services = state.services()?;
     let workspace = services.active_workspace_id().await?;
-    let connection = services
-        .connections
-        .live_connection(&workspace, &input.id)
-        .await?;
+    let investigation = input.investigation_id.as_deref();
+    let connection = if let Some(case) = investigation {
+        let (connection, id) =
+            super::investigations::connection(&services, &workspace, case).await?;
+        if id != input.id {
+            return Err(AppError::validation(
+                "Select the associated investigation connection.",
+            ));
+        }
+        connection
+    } else {
+        services
+            .connections
+            .live_connection(&workspace, &input.id)
+            .await?
+    };
     let id = input.query.execution_id.clone();
     {
         let mut running = jobs.0.lock().map_err(|_| AppError::internal())?;
@@ -229,7 +246,11 @@ pub async fn run_query(
     let history_sql = input.query.sql.clone();
     let explain = input.query.explain;
     let profile = services.connections.profile(&workspace, &input.id).await?;
-    let mut result = connection.execute(input.query).await;
+    let mut result = if investigation.is_some() {
+        connection.execute_investigation(input.query).await
+    } else {
+        connection.execute(input.query).await
+    };
     if let Ok(output) = &mut result {
         output.provenance = Some(QueryProvenance {
             connection_id: input.id.clone(),
@@ -258,6 +279,46 @@ pub async fn run_query(
             Some(error.code.as_str().to_owned()),
         ),
     };
+    if let Some(case) = investigation {
+        let safe_sql = services
+            .connections
+            .history_sql(&workspace, &input.id, &history_sql)
+            .await;
+        let name: String = input
+            .investigation_query_name
+            .unwrap_or_else(|| "Query".to_owned())
+            .chars()
+            .take(120)
+            .collect();
+        let entry = crate::features::investigations::EntryBody::Query {
+            name,
+            execution_id: id,
+            connection_id: input.id,
+            database: database.unwrap_or_default(),
+            schema,
+            sql: safe_sql,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            status: status.to_owned(),
+            rows: result
+                .as_ref()
+                .map(|output| output.rows.len())
+                .unwrap_or_default(),
+            columns: result
+                .as_ref()
+                .map(|output| output.columns.clone())
+                .unwrap_or_default(),
+        };
+        crate::features::investigations::save_entry(
+            services.storage.pool(),
+            &workspace,
+            case,
+            None,
+            entry,
+            false,
+        )
+        .await?;
+        return result;
+    }
     if query_library::preferences(services.storage.pool(), &workspace)
         .await
         .is_ok_and(|options| options.enabled)

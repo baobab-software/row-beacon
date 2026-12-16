@@ -319,6 +319,51 @@ pub fn is_unconfirmed_read(sql: &str) -> bool {
     }
 }
 
+/// Gate investigation input before the independent PostgreSQL read-only transaction.
+/// PostgreSQL role grants still control side effects through server objects.
+pub fn is_investigation_query(sql: &str) -> bool {
+    use sqlparser::{
+        ast::Statement,
+        tokenizer::{Token, Tokenizer, Whitespace},
+    };
+    if !is_unconfirmed_read(sql)
+        || !matches!(
+            Parser::parse_sql(&PostgreSqlDialect {}, sql).as_deref(),
+            Ok([Statement::Query(_)])
+        )
+    {
+        return false;
+    }
+    let Ok(tokens) = Tokenizer::new(&PostgreSqlDialect {}, sql).tokenize() else {
+        return false;
+    };
+    let tokens = tokens
+        .iter()
+        .filter(|token| {
+            !matches!(
+                token,
+                Token::Whitespace(
+                    Whitespace::Space
+                        | Whitespace::Tab
+                        | Whitespace::Newline
+                        | Whitespace::SingleLineComment { .. }
+                        | Whitespace::MultiLineComment(_)
+                )
+            )
+        })
+        .collect::<Vec<_>>();
+    tokens.windows(2).enumerate().all(|(index, pair)| {
+        let [Token::Word(word), Token::LParen] = pair else { return true; };
+        if word.quote_style.is_none() && matches!(word.value.to_ascii_lowercase().as_str(), "in" | "exists" | "from" | "as" | "where" | "and" | "or" | "select") {
+            return true;
+        }
+        index >= 2 && matches!(tokens[index-1], Token::Period) &&
+            matches!(tokens[index-2], Token::Word(schema) if schema.quote_style.is_none() && schema.value.eq_ignore_ascii_case("pg_catalog"))
+            && word.quote_style.is_none()
+            && matches!(word.value.to_ascii_lowercase().as_str(), "count"|"sum"|"min"|"max"|"avg")
+    })
+}
+
 fn classify_statement_text(text: &str) -> StatementClassification {
     let keyword = first_keyword(text).unwrap_or_default();
     let category = if TRANSACTION_KEYWORDS.contains(&keyword.as_str()) {

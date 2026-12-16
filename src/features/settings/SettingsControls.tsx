@@ -203,7 +203,8 @@ export function PreferenceGroup({
               return (
                 <WorkspaceSelect
                   {...accessibility}
-                  className="w-44 max-w-full @min-[48rem]:w-56 [&>select]:h-8"
+                  className="w-44 max-w-full @min-[48rem]:w-56"
+                  triggerClassName="h-8"
                   value={
                     options.some(({ value }) => value === current)
                       ? current
