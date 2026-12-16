@@ -2,6 +2,7 @@ import {
   ArrowDownUp,
   Bookmark,
   ClipboardList,
+  ListChecks,
   CodeXml,
   Database,
   History,
@@ -35,6 +36,12 @@ export const workspaceRoutes = [
     path: "/investigations",
     label: "Investigations",
     icon: ClipboardList,
+    group: "Workspace",
+  },
+  {
+    path: "/verification",
+    label: "Verification",
+    icon: ListChecks,
     group: "Workspace",
   },
   {

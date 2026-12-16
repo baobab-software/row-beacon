@@ -22,7 +22,7 @@ struct Job {
 #[derive(Default)]
 pub struct RunningQueries(Mutex<HashMap<String, Job>>);
 
-struct JobGuard<'a> {
+pub(super) struct JobGuard<'a> {
     jobs: &'a RunningQueries,
     id: &'a str,
 }
@@ -30,6 +30,27 @@ impl Drop for JobGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut jobs) = self.jobs.0.lock() {
             jobs.remove(self.id);
+        }
+    }
+}
+
+impl RunningQueries {
+    pub(super) fn register<'a>(
+        &'a self,
+        id: &'a str,
+        workspace: String,
+        connection: Arc<dyn DatabaseConnection>,
+    ) -> AppResult<JobGuard<'a>> {
+        let mut running = self.0.lock().map_err(|_| AppError::internal())?;
+        match running.entry(id.to_owned()) {
+            Entry::Vacant(entry) => {
+                entry.insert(Job {
+                    workspace,
+                    connection,
+                });
+                Ok(JobGuard { jobs: self, id })
+            }
+            Entry::Occupied(_) => Err(AppError::validation("This operation is already running.")),
         }
     }
 }
@@ -217,24 +238,7 @@ pub async fn run_query(
             .await?
     };
     let id = input.query.execution_id.clone();
-    {
-        let mut running = jobs.0.lock().map_err(|_| AppError::internal())?;
-        match running.entry(id.clone()) {
-            Entry::Vacant(entry) => {
-                entry.insert(Job {
-                    workspace: workspace.clone(),
-                    connection: Arc::clone(&connection),
-                });
-            }
-            Entry::Occupied(_) => {
-                return Err(AppError::validation("This query is already running."));
-            }
-        }
-    }
-    let guard = JobGuard {
-        jobs: &jobs,
-        id: &id,
-    };
+    let guard = jobs.register(&id, workspace.clone(), Arc::clone(&connection))?;
     let executed_at = query_library::timestamp();
     let start = Instant::now();
     let database = input

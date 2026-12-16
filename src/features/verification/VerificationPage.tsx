@@ -1,0 +1,698 @@
+import { useEffect, useRef, useState } from "react";
+import { secondaryButton } from "../../components/ui/WorkspaceButtons";
+import {
+  Feedback,
+  Field,
+  fieldControl,
+  primaryButton,
+  WorkspaceDialog,
+  WorkspaceSelect,
+} from "../../components/ui/WorkspaceControls";
+import { useDatabaseWorkspace } from "../database/context";
+import { databaseService, operationMessage } from "../database/service";
+import { investigations, type Investigation } from "../investigations/service";
+import { Anomalies } from "./Anomalies";
+import { DatasetCompare } from "./DatasetCompare";
+import { Snapshots } from "./Snapshots";
+import { RuleForm } from "./RuleForm";
+import {
+  outcomeLabel,
+  ruleTypes,
+  verification,
+  type Comparison,
+  type Rule,
+  type Run,
+  type Suite,
+} from "./service";
+
+export default function VerificationPage({
+  investigationId,
+}: {
+  investigationId?: string;
+}) {
+  const workspace = useDatabaseWorkspace();
+  const [rules, setRules] = useState<Rule[]>([]);
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [suites, setSuites] = useState<Suite[]>([]);
+  const [cases, setCases] = useState<Investigation[]>([]);
+  const [caseId, setCaseId] = useState(investigationId ?? "");
+  const [filter, setFilter] = useState("");
+  const [tab, setTab] = useState("Rules");
+  const [version, refresh] = useState(0);
+  const [editor, setEditor] = useState<Rule | "new">();
+  const [suiteEditor, setSuiteEditor] = useState<Suite>();
+  const [confirm, setConfirm] = useState<{
+    kind: "rule" | "run";
+    id: string;
+  }>();
+  const [selected, select] = useState<Run>();
+  const [baseline, setBaseline] = useState("");
+  const [followup, setFollowup] = useState("");
+  const [comparison, setComparison] = useState<Comparison>();
+  const [error, setError] = useState<string>();
+  const [progress, setProgress] = useState("");
+  const [notice, setNotice] = useState<string>();
+  const running = useRef(false);
+  const operation = useRef<string | undefined>(undefined);
+  const interrupted = useRef(false);
+  const current = runs.find(({ id }) => id === selected?.id) ?? selected;
+  const selectedCase = cases.find(({ id }) => id === caseId);
+  const candidates = rules.filter(
+    (rule) =>
+      (!investigationId ||
+        !selectedCase ||
+        selectedCase.connectionId === rule.config.connectionId) &&
+      rule.config.name.toLowerCase().includes(filter.toLowerCase()),
+  );
+
+  function updated() {
+    refresh((value) => value + 1);
+  }
+  function failure(error: unknown) {
+    setError(operationMessage(error, "Verification could not be completed."));
+  }
+
+  useEffect(() => {
+    let live = true;
+    void Promise.all([
+      verification.list(),
+      verification.runs(investigationId),
+      verification.suites(),
+      investigations.list(0),
+    ]).then(
+      ([definitions, history, groups, cases]) => {
+        if (live) {
+          setRules(definitions);
+          setRuns(history);
+          setSuites(groups);
+          setCases(cases);
+        }
+      },
+      (error) => {
+        if (live)
+          setError(operationMessage(error, "Could not load verification."));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [investigationId, version, workspace.workspace.id]);
+
+  async function execute(ids: string[], suiteId?: string) {
+    if (running.current) return;
+    running.current = true;
+    interrupted.current = false;
+    setError(undefined);
+    setNotice(undefined);
+    setTab("Results");
+    let completed = 0;
+    try {
+      for (const id of ids) {
+        if (interrupted.current) break;
+        const rule = rules.find((candidate) => candidate.id === id);
+        if (!rule?.enabled || rule.archived) continue;
+        const executionId = crypto.randomUUID();
+        operation.current = executionId;
+        setProgress(
+          `Running ${rule.config.name} · ${completed} of ${ids.length} finished`,
+        );
+        const result = await verification.run(
+          id,
+          executionId,
+          investigationId || undefined,
+          suiteId,
+        );
+        select(result);
+        completed++;
+        updated();
+      }
+      if (!completed && !interrupted.current)
+        setNotice("No enabled rules ran.");
+    } catch (error) {
+      failure(error);
+    } finally {
+      running.current = false;
+      operation.current = undefined;
+      setProgress("");
+    }
+  }
+
+  async function connect(rule: Rule) {
+    try {
+      await databaseService.open(rule.config.connectionId);
+      await workspace.refresh();
+    } catch (error) {
+      failure(error);
+    }
+  }
+
+  async function link(createFinding: boolean) {
+    if (!current || !caseId) return;
+    try {
+      await verification.link(current.id, caseId, createFinding);
+      setNotice(
+        createFinding
+          ? "Created an observation with verification evidence."
+          : "Linked the execution.",
+      );
+      updated();
+    } catch (error) {
+      failure(error);
+    }
+  }
+
+  return (
+    <section className="grid min-w-0 gap-4">
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-3xl font-semibold tracking-tight">
+            Verification
+          </h1>
+          <p className="text-sm text-workspace-secondary">
+            Check PostgreSQL data against defined expectations.
+          </p>
+        </div>
+        <button
+          type="button"
+          className={primaryButton}
+          onClick={() => setEditor("new")}
+        >
+          New rule
+        </button>
+      </header>
+      <nav aria-label="Verification sections" className="flex flex-wrap gap-2">
+        {[
+          "Rules",
+          "Suites",
+          "Results",
+          "Compare runs",
+          "Snapshots",
+          "Anomalies",
+          "Dataset compare",
+        ].map((name) => (
+          <button
+            type="button"
+            key={name}
+            aria-pressed={tab === name}
+            className={`${secondaryButton} aria-pressed:text-workspace-emerald`}
+            onClick={() => setTab(name)}
+          >
+            {name}
+          </button>
+        ))}
+      </nav>
+      {error && <Feedback message={error} error />}
+      {notice && <Feedback message={notice} />}
+      {progress && (
+        <div className="flex items-center gap-2">
+          <p role="status" className="text-sm">
+            {progress}
+          </p>
+          <button
+            type="button"
+            className={secondaryButton}
+            onClick={() => {
+              interrupted.current = true;
+              if (operation.current)
+                void databaseService.stop(operation.current).catch(failure);
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+      {tab === "Rules" && (
+        <>
+          <input
+            type="search"
+            className={`w-full max-w-xs ${fieldControl}`}
+            placeholder="Search rules"
+            aria-label="Search rules"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+          />
+          {candidates.length === 0 && (
+            <p className="text-sm text-workspace-secondary">
+              No matching verification rules.
+            </p>
+          )}
+          {candidates.map((rule) => {
+            const connected = workspace.sessions.some(
+              (session) => session.connectionId === rule.config.connectionId,
+            );
+            return (
+              <article
+                key={rule.id}
+                className="grid gap-2 rounded-xl border border-workspace-border bg-workspace-card p-3"
+              >
+                <h2 className="font-semibold">{rule.config.name}</h2>
+                <p className="text-xs text-workspace-secondary">
+                  {ruleTypes[rule.config.check.kind]} · {rule.config.schema}.
+                  {rule.config.table}
+                  {rule.config.column && `.${rule.config.column}`} · version{" "}
+                  {rule.version} · {rule.config.severity} ·{" "}
+                  {rule.archived
+                    ? "Archived"
+                    : rule.enabled
+                      ? "Enabled"
+                      : "Disabled"}
+                </p>
+                {rule.config.tags.length > 0 && (
+                  <p className="text-xs text-workspace-secondary">
+                    Tags: {rule.config.tags.join(", ")}
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  {connected ? (
+                    <button
+                      type="button"
+                      className={primaryButton}
+                      disabled={!rule.enabled || rule.archived || !!progress}
+                      onClick={() => void execute([rule.id])}
+                    >
+                      Run rule
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className={secondaryButton}
+                      onClick={() => void connect(rule)}
+                    >
+                      Connect
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={secondaryButton}
+                    onClick={() => setEditor(rule)}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    className={secondaryButton}
+                    onClick={() =>
+                      void verification
+                        .save(
+                          {
+                            ...rule.config,
+                            name: `${rule.config.name.slice(0, 112)} copy`,
+                          },
+                          rule.enabled,
+                          false,
+                        )
+                        .then(updated, failure)
+                    }
+                  >
+                    Duplicate
+                  </button>
+                  <button
+                    type="button"
+                    className={secondaryButton}
+                    onClick={() =>
+                      void verification
+                        .save(
+                          rule.config,
+                          !rule.enabled,
+                          rule.archived,
+                          rule.id,
+                        )
+                        .then(updated, failure)
+                    }
+                  >
+                    {rule.enabled ? "Disable" : "Enable"}
+                  </button>
+                  <button
+                    type="button"
+                    className={secondaryButton}
+                    onClick={() =>
+                      void verification
+                        .save(
+                          rule.config,
+                          rule.enabled,
+                          !rule.archived,
+                          rule.id,
+                        )
+                        .then(updated, failure)
+                    }
+                  >
+                    {rule.archived ? "Unarchive" : "Archive"}
+                  </button>
+                  <button
+                    type="button"
+                    className={secondaryButton}
+                    onClick={() => setConfirm({ kind: "rule", id: rule.id })}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </>
+      )}
+      {tab === "Suites" && (
+        <>
+          <button
+            type="button"
+            className={`w-fit ${primaryButton}`}
+            onClick={() =>
+              setSuiteEditor({ id: crypto.randomUUID(), name: "", ruleIds: [] })
+            }
+          >
+            New suite
+          </button>
+          {suites.map((suite) => (
+            <article
+              key={suite.id}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-workspace-border p-3"
+            >
+              <p>
+                {suite.name} · {suite.ruleIds.length} rules
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className={secondaryButton}
+                  onClick={() => setSuiteEditor(suite)}
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  className={primaryButton}
+                  disabled={!!progress}
+                  onClick={() => void execute(suite.ruleIds, suite.id)}
+                >
+                  Run suite
+                </button>
+              </div>
+            </article>
+          ))}
+        </>
+      )}
+      {tab === "Results" && (
+        <>
+          <div className="grid gap-1">
+            {runs.length === 0 && (
+              <p className="text-sm text-workspace-secondary">
+                No verification runs yet.
+              </p>
+            )}
+            {runs.map((run) => (
+              <button
+                type="button"
+                key={run.id}
+                aria-pressed={current?.id === run.id}
+                className={`justify-start ${secondaryButton} aria-pressed:text-workspace-emerald`}
+                onClick={() => select(run)}
+              >
+                {run.config.name} · {outcomeLabel(run)} ·{" "}
+                {new Date(run.startedAt).toLocaleString()}
+              </button>
+            ))}
+          </div>
+          {current && (
+            <article className="grid gap-2 rounded-xl border border-workspace-border bg-workspace-card p-3">
+              <h2 className="font-semibold">
+                {current.config.name} · version {current.version}
+              </h2>
+              <p className="text-sm">{outcomeLabel(current)}</p>
+              {current.error && <Feedback error message={current.error} />}
+              {current.result && (
+                <>
+                  <p className="text-xs text-workspace-secondary">
+                    {current.result.evaluated} evaluated ·{" "}
+                    {current.result.violations} violations ·{" "}
+                    {current.result.elapsedMs} ms · allowed{" "}
+                    {current.config.permittedViolations}
+                  </p>
+                  {current.result.keys.length > 0 && (
+                    <>
+                      <h3 className="text-sm font-semibold">
+                        Violating keys · {current.config.keyColumn}
+                      </h3>
+                      <ul className="grid max-h-50 grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-1 overflow-auto">
+                        {current.result.keys.map((value) => (
+                          <li
+                            className="break-all rounded bg-workspace-elevated p-1 font-mono text-xs"
+                            key={value}
+                          >
+                            {value}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  {current.result.truncated && (
+                    <p className="text-xs text-workspace-warning">
+                      Key samples are limited. The violation count covers all
+                      evaluated rows.
+                    </p>
+                  )}
+                  <details>
+                    <summary className="cursor-pointer text-xs">
+                      Generated SQL
+                    </summary>
+                    <pre className="overflow-auto whitespace-pre-wrap p-2 text-xs">
+                      {current.result.sql}
+                    </pre>
+                  </details>
+                  <Field label="Investigation">
+                    <WorkspaceSelect
+                      value={caseId}
+                      onChange={(event) => setCaseId(event.target.value)}
+                    >
+                      <option value="">Choose an investigation</option>
+                      {cases
+                        .filter(
+                          (item) =>
+                            item.connectionId === current.config.connectionId &&
+                            item.status !== "archived",
+                        )
+                        .map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.title}
+                          </option>
+                        ))}
+                    </WorkspaceSelect>
+                  </Field>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={!caseId}
+                      className={secondaryButton}
+                      onClick={() => void link(false)}
+                    >
+                      Link run
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!caseId || current.result.outcome !== "failed"}
+                      className={secondaryButton}
+                      onClick={() => void link(true)}
+                    >
+                      Create observation
+                    </button>
+                  </div>
+                </>
+              )}
+              {!current.investigationId && current.status !== "running" && (
+                <button
+                  type="button"
+                  className={`w-fit ${secondaryButton}`}
+                  onClick={() => setConfirm({ kind: "run", id: current.id })}
+                >
+                  Delete run
+                </button>
+              )}
+            </article>
+          )}
+        </>
+      )}
+      {tab === "Compare runs" && (
+        <>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Field label="Baseline">
+              <WorkspaceSelect
+                value={baseline}
+                onChange={(event) => {
+                  setBaseline(event.target.value);
+                  setComparison(undefined);
+                }}
+              >
+                <option value="">Select baseline</option>
+                {runs
+                  .filter((run) => run.result)
+                  .map((run) => (
+                    <option key={run.id} value={run.id}>
+                      {run.config.name} ·{" "}
+                      {new Date(run.startedAt).toLocaleString()}
+                    </option>
+                  ))}
+              </WorkspaceSelect>
+            </Field>
+            <Field label="Follow-up">
+              <WorkspaceSelect
+                value={followup}
+                onChange={(event) => {
+                  setFollowup(event.target.value);
+                  setComparison(undefined);
+                }}
+              >
+                <option value="">Select follow-up</option>
+                {runs
+                  .filter((run) => run.result && run.id !== baseline)
+                  .map((run) => (
+                    <option key={run.id} value={run.id}>
+                      {run.config.name} ·{" "}
+                      {new Date(run.startedAt).toLocaleString()}
+                    </option>
+                  ))}
+              </WorkspaceSelect>
+            </Field>
+          </div>
+          <button
+            type="button"
+            disabled={!baseline || !followup}
+            className={`w-fit ${primaryButton}`}
+            onClick={() => {
+              setError(undefined);
+              setComparison(undefined);
+              void verification
+                .compare(baseline, followup)
+                .then(setComparison, failure);
+            }}
+          >
+            Compare violation keys
+          </button>
+          {comparison && (
+            <div className="grid gap-2 sm:grid-cols-3">
+              {Object.entries(comparison).map(([name, keys]) => (
+                <article
+                  key={name}
+                  className="rounded-xl border border-workspace-border p-3"
+                >
+                  <h2 className="font-semibold capitalize">
+                    {name} · {keys.length}
+                  </h2>
+                  <ul className="grid gap-1 text-xs">
+                    {(keys as string[]).map((key) => (
+                      <li key={key}>{key}</li>
+                    ))}
+                  </ul>
+                </article>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+      {tab === "Snapshots" && <Snapshots investigationId={investigationId} />}
+      {tab === "Anomalies" && <Anomalies investigationId={investigationId} />}
+      {tab === "Dataset compare" && <DatasetCompare />}
+      {editor && (
+        <RuleForm
+          rule={editor === "new" ? undefined : editor}
+          close={() => setEditor(undefined)}
+          saved={() => {
+            setEditor(undefined);
+            updated();
+          }}
+        />
+      )}
+      {suiteEditor && (
+        <WorkspaceDialog
+          title="Verification suite"
+          close={() => setSuiteEditor(undefined)}
+        >
+          <form
+            className="grid gap-3 p-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const data = new FormData(event.currentTarget);
+              void verification
+                .saveSuite({
+                  ...suiteEditor,
+                  name: String(data.get("name")),
+                  ruleIds: data.getAll("rules").map(String),
+                })
+                .then(
+                  () => {
+                    setSuiteEditor(undefined);
+                    updated();
+                  },
+                  (error) => {
+                    setSuiteEditor(undefined);
+                    failure(error);
+                  },
+                );
+            }}
+          >
+            <Field label="Name">
+              <input
+                name="name"
+                required
+                maxLength={120}
+                className={fieldControl}
+                defaultValue={suiteEditor.name}
+              />
+            </Field>
+            <fieldset className="grid max-h-64 gap-1 overflow-auto">
+              <legend>Rules</legend>
+              {rules.map((rule) => (
+                <label
+                  key={rule.id}
+                  className="flex items-center gap-2 text-xs"
+                >
+                  <input
+                    type="checkbox"
+                    name="rules"
+                    value={rule.id}
+                    defaultChecked={suiteEditor.ruleIds.includes(rule.id)}
+                  />
+                  {rule.config.name}
+                </label>
+              ))}
+            </fieldset>
+            <button type="submit" className={`w-fit ${primaryButton}`}>
+              Save suite
+            </button>
+          </form>
+        </WorkspaceDialog>
+      )}
+      {confirm && (
+        <WorkspaceDialog
+          title={`Delete verification ${confirm.kind}?`}
+          close={() => setConfirm(undefined)}
+        >
+          <div className="flex justify-end gap-2 p-4">
+            <button
+              type="button"
+              className={secondaryButton}
+              onClick={() => setConfirm(undefined)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className={primaryButton}
+              onClick={() => {
+                const action =
+                  confirm.kind === "rule"
+                    ? verification.deleteRule(confirm.id)
+                    : verification.deleteRun(confirm.id);
+                void action.then(() => {
+                  if (confirm.kind === "run") select(undefined);
+                  updated();
+                }, failure);
+                setConfirm(undefined);
+              }}
+            >
+              Delete
+            </button>
+          </div>
+        </WorkspaceDialog>
+      )}
+    </section>
+  );
+}

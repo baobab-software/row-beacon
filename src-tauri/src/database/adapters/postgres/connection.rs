@@ -401,6 +401,690 @@ impl PostgresConnection {
     }
 }
 
+async fn lock_verification_table(
+    db: &mut PgConnection,
+    schema: &str,
+    table: &str,
+) -> AppResult<sqlx::postgres::types::Oid> {
+    let qualified = format!("{}.{}", quote_identifier(schema)?, quote_identifier(table)?);
+    sqlx::query(&format!("LOCK TABLE ONLY {qualified} IN ACCESS SHARE MODE"))
+        .execute(&mut *db)
+        .await
+        .map_err(errors::query)?;
+    sqlx::query_scalar("SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind='r' AND c.relpersistence='p'
+          AND n.nspname NOT IN ('information_schema','pg_catalog') AND n.nspname NOT LIKE 'pg_temp%'")
+        .bind(schema).bind(table).fetch_optional(&mut *db).await.map_err(errors::query)?
+        .ok_or_else(|| AppError::validation("Verification supports permanent PostgreSQL base tables."))
+}
+
+async fn verification_column(
+    db: &mut PgConnection,
+    table: sqlx::postgres::types::Oid,
+    name: &str,
+    key: bool,
+) -> AppResult<String> {
+    sqlx::query_scalar("SELECT t.typname::text FROM pg_catalog.pg_attribute a
+        JOIN pg_catalog.pg_type t ON t.oid=a.atttypid JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace
+        WHERE a.attrelid=$1 AND a.attname=$2 AND a.attnum>0 AND NOT a.attisdropped AND n.nspname='pg_catalog'
+          AND t.typname IN ('text','varchar','uuid','int2','int4','int8','numeric','bool','date','timestamp','timestamptz')
+          AND (NOT $3 OR (a.attnotnull AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c WHERE
+              c.conrelid=a.attrelid AND c.contype IN ('p','u') AND NOT c.condeferrable AND c.conkey=ARRAY[a.attnum])))")
+        .bind(table).bind(name).bind(key).fetch_optional(&mut *db).await.map_err(errors::query)?
+        .ok_or_else(|| AppError::validation(if key { "Choose a supported single-column primary or non-null unique key." }
+            else { "Choose an existing column with a supported built-in type." }))
+}
+
+fn numeric_anomaly_column(name: &str) -> bool {
+    matches!(name, "int2" | "int4" | "int8" | "numeric")
+}
+
+struct AnomalySampleRow {
+    evaluated: i64,
+    spread: String,
+    low: String,
+    high: String,
+    violations: i64,
+    sample: String,
+}
+
+fn sample_pairs(sample: &str) -> AppResult<Vec<(String, String)>> {
+    serde_json::from_str(sample).map_err(|_| AppError::storage())
+}
+
+fn observation_expected_range(low: &str, high: &str) -> String {
+    format!("between {low} and {high} (inclusive)")
+}
+
+async fn anomaly_threshold(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    spec: &crate::features::anomalies::AnomalySpec,
+    table: sqlx::postgres::types::Oid,
+    started: Instant,
+) -> AppResult<crate::features::anomalies::AnomalyOutcome> {
+    use crate::features::anomalies::{
+        AnomalyMethod, AnomalyObservation, AnomalyOutcome, OBSERVATION_LIMIT, ThresholdOperator,
+    };
+    let AnomalyMethod::Threshold {
+        operator,
+        threshold,
+    } = &spec.method
+    else {
+        return Err(AppError::internal());
+    };
+    let column = spec
+        .column
+        .as_deref()
+        .ok_or_else(|| AppError::validation("Choose a numeric column."))?;
+    let key = spec
+        .key_column
+        .as_deref()
+        .ok_or_else(|| AppError::validation("Choose a key column."))?;
+    let column_type = verification_column(tx, table, column, false).await?;
+    verification_column(tx, table, key, true).await?;
+    if !numeric_anomaly_column(&column_type) {
+        return Err(AppError::validation(
+            "Numeric thresholds require an exact numeric column.",
+        ));
+    }
+    let source = format!(
+        "{}.{}",
+        quote_identifier(&spec.schema)?,
+        quote_identifier(&spec.table)?
+    );
+    let key = quote_identifier(key)?;
+    let column = quote_identifier(column)?;
+    let operator_sql = match operator {
+        ThresholdOperator::GreaterThan => ">",
+        ThresholdOperator::LessThan => "<",
+    };
+    let method = "threshold";
+    let sql = format!(
+        "WITH rows AS MATERIALIZED (
+            SELECT s.{key} AS key, s.{column}::pg_catalog.numeric AS value
+            FROM ONLY {source} s WHERE s.{column} IS NOT NULL
+        ), stats AS (
+            SELECT pg_catalog.count(*) AS evaluated,
+                   pg_catalog.count(*) FILTER (WHERE value {operator_sql} $1::pg_catalog.text::pg_catalog.numeric) AS violations
+            FROM rows
+        )
+        SELECT stats.evaluated, stats.violations,
+               coalesce((SELECT pg_catalog.json_agg(pg_catalog.json_build_array(pg_catalog.left(key::pg_catalog.text, 257), value::pg_catalog.text) ORDER BY key)
+                 FROM (SELECT key, value FROM rows WHERE value {operator_sql} $1::pg_catalog.text::pg_catalog.numeric ORDER BY key LIMIT {}) sample), '[]'::pg_catalog.json)::pg_catalog.text AS sample
+        FROM stats",
+        OBSERVATION_LIMIT + 1
+    );
+    let row = sqlx::query(&sql)
+        .bind(threshold)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(errors::query)?;
+    let evaluated: i64 = row.try_get("evaluated").map_err(|_| AppError::storage())?;
+    let violations: i64 = row.try_get("violations").map_err(|_| AppError::storage())?;
+    let sample: String = row.try_get("sample").map_err(|_| AppError::storage())?;
+    let elapsed = started.elapsed().as_millis() as u64;
+    if evaluated < i64::from(spec.minimum_sample) {
+        return Ok(AnomalyOutcome::inconclusive(
+            evaluated,
+            format!(
+                "Insufficient non-null values: observed {evaluated}, required {}.",
+                spec.minimum_sample
+            ),
+            elapsed,
+        ));
+    }
+    if violations == 0 {
+        return Ok(AnomalyOutcome {
+            outcome: "no_observations".to_owned(),
+            evaluated,
+            total_anomalies: 0,
+            observations: Vec::new(),
+            truncated: false,
+            note: Some(format!(
+                "No values were {} {threshold}.",
+                if matches!(operator, ThresholdOperator::GreaterThan) {
+                    "greater than"
+                } else {
+                    "less than"
+                }
+            )),
+            elapsed_ms: elapsed,
+            limits: AnomalyOutcome::limits(),
+        });
+    }
+    let expected = match operator {
+        ThresholdOperator::GreaterThan => format!("<= {threshold}"),
+        ThresholdOperator::LessThan => format!(">= {threshold}"),
+    };
+    let reason = match operator {
+        ThresholdOperator::GreaterThan => {
+            format!("Value exceeds the configured threshold {threshold}.")
+        }
+        ThresholdOperator::LessThan => {
+            format!("Value is below the configured threshold {threshold}.")
+        }
+    };
+    let mut observations = Vec::new();
+    for (record_key, value) in sample_pairs(&sample)? {
+        if record_key.chars().count() > 256 {
+            continue;
+        }
+        observations.push(AnomalyObservation {
+            method: method.to_owned(),
+            reason: reason.clone(),
+            observed: value,
+            expected: expected.clone(),
+            record_reference: Some(record_key),
+            column: Some(column.trim_matches('"').replace("\"\"", "\"")),
+        });
+    }
+    let truncated = violations > observations.len() as i64;
+    Ok(AnomalyOutcome {
+        outcome: "observations".to_owned(),
+        evaluated,
+        total_anomalies: violations,
+        observations,
+        truncated,
+        note: truncated.then(|| {
+            format!("Showing at most {OBSERVATION_LIMIT} record observations of {violations}.")
+        }),
+        elapsed_ms: elapsed,
+        limits: AnomalyOutcome::limits(),
+    })
+}
+
+async fn anomaly_row_count(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    spec: &crate::features::anomalies::AnomalySpec,
+    table: sqlx::postgres::types::Oid,
+    started: Instant,
+) -> AppResult<crate::features::anomalies::AnomalyOutcome> {
+    use crate::features::anomalies::{AnomalyMethod, AnomalyObservation, AnomalyOutcome};
+    let _ = table;
+    let AnomalyMethod::RowCount { minimum, maximum } = &spec.method else {
+        return Err(AppError::internal());
+    };
+    let source = format!(
+        "{}.{}",
+        quote_identifier(&spec.schema)?,
+        quote_identifier(&spec.table)?
+    );
+    let count: i64 = sqlx::query_scalar(&format!("SELECT pg_catalog.count(*) FROM ONLY {source}"))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(errors::query)?;
+    let elapsed = started.elapsed().as_millis() as u64;
+    let outside = minimum.is_some_and(|value| count < i64::from(value))
+        || maximum.is_some_and(|value| count > i64::from(value));
+    let expected = match (minimum, maximum) {
+        (Some(min), Some(max)) => format!("between {min} and {max} rows"),
+        (Some(min), None) => format!("at least {min} rows"),
+        (None, Some(max)) => format!("at most {max} rows"),
+        (None, None) => return Err(AppError::validation("Enter an expected row count range.")),
+    };
+    if outside {
+        return Ok(AnomalyOutcome {
+            outcome: "observations".to_owned(),
+            evaluated: count,
+            total_anomalies: 1,
+            observations: vec![AnomalyObservation {
+                method: "row_count".to_owned(),
+                reason: format!("Observed row count {count} is outside the expected range."),
+                observed: format!("{count} rows"),
+                expected: expected.clone(),
+                record_reference: None,
+                column: None,
+            }],
+            truncated: false,
+            note: Some(
+                "Row counts cover rows visible to the configured role in the selected table."
+                    .to_owned(),
+            ),
+            elapsed_ms: elapsed,
+            limits: AnomalyOutcome::limits(),
+        });
+    }
+    if count < i64::from(spec.minimum_sample) {
+        return Ok(AnomalyOutcome::inconclusive(
+            count,
+            format!(
+                "Insufficient records for a representative observation: observed {count}, required {}.",
+                spec.minimum_sample
+            ),
+            elapsed,
+        ));
+    }
+    Ok(AnomalyOutcome {
+        outcome: "no_observations".to_owned(),
+        evaluated: count,
+        total_anomalies: 0,
+        observations: Vec::new(),
+        truncated: false,
+        note: Some(format!(
+            "Observed {count} rows within the expected range {expected}."
+        )),
+        elapsed_ms: elapsed,
+        limits: AnomalyOutcome::limits(),
+    })
+}
+
+async fn anomaly_outlier(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    spec: &crate::features::anomalies::AnomalySpec,
+    table: sqlx::postgres::types::Oid,
+    started: Instant,
+) -> AppResult<crate::features::anomalies::AnomalyOutcome> {
+    use crate::features::anomalies::{
+        AnomalyMethod, AnomalyObservation, AnomalyOutcome, OBSERVATION_LIMIT, OutlierStatistic,
+    };
+    let AnomalyMethod::NumericOutlier {
+        statistic,
+        threshold,
+    } = &spec.method
+    else {
+        return Err(AppError::internal());
+    };
+    let column = spec
+        .column
+        .as_deref()
+        .ok_or_else(|| AppError::validation("Choose a numeric column."))?;
+    let key = spec
+        .key_column
+        .as_deref()
+        .ok_or_else(|| AppError::validation("Choose a key column."))?;
+    let column_type = verification_column(tx, table, column, false).await?;
+    verification_column(tx, table, key, true).await?;
+    if !numeric_anomaly_column(&column_type) {
+        return Err(AppError::validation(
+            "Statistical outlier detection requires an exact numeric column.",
+        ));
+    }
+    let source = format!(
+        "{}.{}",
+        quote_identifier(&spec.schema)?,
+        quote_identifier(&spec.table)?
+    );
+    let key = quote_identifier(key)?;
+    let column = quote_identifier(column)?;
+    let (label, spread_label, sql) = match statistic {
+        OutlierStatistic::Iqr => (
+            "Interquartile range",
+            "Interquartile range",
+            format!(
+                "WITH stats AS MATERIALIZED (
+                    SELECT pg_catalog.count(s.{column}::pg_catalog.numeric) AS n,
+                           pg_catalog.percentile_cont(0.25) WITHIN GROUP (ORDER BY s.{column}::pg_catalog.numeric) AS q1,
+                           pg_catalog.percentile_cont(0.75) WITHIN GROUP (ORDER BY s.{column}::pg_catalog.numeric) AS q3
+                    FROM ONLY {source} s
+                ), bounds AS (
+                    SELECT n, (q3 - q1) AS spread,
+                           q1 - $1::pg_catalog.text::pg_catalog.numeric * (q3 - q1) AS low,
+                           q3 + $1::pg_catalog.text::pg_catalog.numeric * (q3 - q1) AS high
+                    FROM stats
+                ), violations AS (
+                    SELECT s.{key} AS key, s.{column}::pg_catalog.numeric AS value
+                    FROM ONLY {source} s, bounds b
+                    WHERE s.{column} IS NOT NULL AND b.spread IS NOT NULL AND b.spread <> 0
+                      AND (s.{column}::pg_catalog.numeric < b.low OR s.{column}::pg_catalog.numeric > b.high)
+                )
+                SELECT b.n, coalesce(b.spread::pg_catalog.text, '') AS spread,
+                       coalesce(b.low::pg_catalog.text, '') AS low,
+                       coalesce(b.high::pg_catalog.text, '') AS high,
+                       (SELECT pg_catalog.count(*) FROM violations) AS violations,
+                       coalesce((SELECT pg_catalog.json_agg(pg_catalog.json_build_array(pg_catalog.left(key::pg_catalog.text, 257), value::pg_catalog.text) ORDER BY key)
+                         FROM (SELECT key, value FROM violations ORDER BY key LIMIT {}) sample), '[]'::pg_catalog.json)::pg_catalog.text AS sample
+                FROM bounds b",
+                OBSERVATION_LIMIT + 1
+            ),
+        ),
+        OutlierStatistic::ZScore => (
+            "Z-score",
+            "Standard deviation",
+            format!(
+                "WITH stats AS MATERIALIZED (
+                    SELECT pg_catalog.count(s.{column}::pg_catalog.numeric) AS n,
+                           pg_catalog.avg(s.{column}::pg_catalog.numeric) AS mean,
+                           pg_catalog.stddev_samp(s.{column}::pg_catalog.numeric) AS spread
+                    FROM ONLY {source} s
+                ), bounds AS (
+                    SELECT n, spread, mean - $1::pg_catalog.text::pg_catalog.numeric * spread AS low,
+                           mean + $1::pg_catalog.text::pg_catalog.numeric * spread AS high
+                    FROM stats
+                ), violations AS (
+                    SELECT s.{key} AS key, s.{column}::pg_catalog.numeric AS value
+                    FROM ONLY {source} s, bounds b
+                    WHERE s.{column} IS NOT NULL AND b.spread IS NOT NULL AND b.spread > 0
+                      AND (s.{column}::pg_catalog.numeric < b.low OR s.{column}::pg_catalog.numeric > b.high)
+                )
+                SELECT b.n, coalesce(b.spread::pg_catalog.text, '') AS spread,
+                       coalesce(b.low::pg_catalog.text, '') AS low,
+                       coalesce(b.high::pg_catalog.text, '') AS high,
+                       (SELECT pg_catalog.count(*) FROM violations) AS violations,
+                       coalesce((SELECT pg_catalog.json_agg(pg_catalog.json_build_array(pg_catalog.left(key::pg_catalog.text, 257), value::pg_catalog.text) ORDER BY key)
+                         FROM (SELECT key, value FROM violations ORDER BY key LIMIT {}) sample), '[]'::pg_catalog.json)::pg_catalog.text AS sample
+                FROM bounds b",
+                OBSERVATION_LIMIT + 1
+            ),
+        ),
+        OutlierStatistic::Mad => (
+            "Median absolute deviation",
+            "Median absolute deviation",
+            format!(
+                "WITH stats AS MATERIALIZED (
+                    SELECT pg_catalog.count(s.{column}::pg_catalog.numeric) AS n,
+                           pg_catalog.percentile_cont(0.5) WITHIN GROUP (ORDER BY s.{column}::pg_catalog.numeric) AS median
+                    FROM ONLY {source} s
+                ), mad AS MATERIALIZED (
+                    SELECT pg_catalog.percentile_cont(0.5) WITHIN GROUP (ORDER BY pg_catalog.abs(s.{column}::pg_catalog.numeric - (SELECT median FROM stats))) AS spread
+                    FROM ONLY {source} s WHERE s.{column} IS NOT NULL
+                ), bounds AS (
+                    SELECT s.n, s.median, m.spread,
+                           s.median - $1::pg_catalog.text::pg_catalog.numeric * m.spread AS low,
+                           s.median + $1::pg_catalog.text::pg_catalog.numeric * m.spread AS high
+                    FROM stats s, mad m
+                ), violations AS (
+                    SELECT s.{key} AS key, s.{column}::pg_catalog.numeric AS value
+                    FROM ONLY {source} s, bounds b
+                    WHERE s.{column} IS NOT NULL AND b.spread IS NOT NULL AND b.spread > 0
+                      AND (s.{column}::pg_catalog.numeric < b.low OR s.{column}::pg_catalog.numeric > b.high)
+                )
+                SELECT b.n, coalesce(b.spread::pg_catalog.text, '') AS spread,
+                       coalesce(b.low::pg_catalog.text, '') AS low,
+                       coalesce(b.high::pg_catalog.text, '') AS high,
+                       (SELECT pg_catalog.count(*) FROM violations) AS violations,
+                       coalesce((SELECT pg_catalog.json_agg(pg_catalog.json_build_array(pg_catalog.left(key::pg_catalog.text, 257), value::pg_catalog.text) ORDER BY key)
+                         FROM (SELECT key, value FROM violations ORDER BY key LIMIT {}) sample), '[]'::pg_catalog.json)::pg_catalog.text AS sample
+                FROM bounds b",
+                OBSERVATION_LIMIT + 1
+            ),
+        ),
+    };
+    let row = sqlx::query(&sql)
+        .bind(threshold)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(errors::query)?;
+    let data = AnomalySampleRow {
+        evaluated: row.try_get("n").map_err(|_| AppError::storage())?,
+        spread: row.try_get("spread").map_err(|_| AppError::storage())?,
+        low: row.try_get("low").map_err(|_| AppError::storage())?,
+        high: row.try_get("high").map_err(|_| AppError::storage())?,
+        violations: row.try_get("violations").map_err(|_| AppError::storage())?,
+        sample: row.try_get("sample").map_err(|_| AppError::storage())?,
+    };
+    let elapsed = started.elapsed().as_millis() as u64;
+    if data.evaluated < i64::from(spec.minimum_sample) {
+        return Ok(AnomalyOutcome::inconclusive(
+            data.evaluated,
+            format!(
+                "Insufficient non-null values: observed {}, required {}.",
+                data.evaluated, spec.minimum_sample
+            ),
+            elapsed,
+        ));
+    }
+    let spread_zero = data
+        .spread
+        .parse::<f64>()
+        .map(|value| value == 0.0)
+        .unwrap_or(true);
+    if spread_zero {
+        return Ok(AnomalyOutcome::inconclusive(
+            data.evaluated,
+            format!(
+                "{spread_label} is zero or unavailable; the {label} method cannot classify outliers for this column."
+            ),
+            elapsed,
+        ));
+    }
+    if data.violations == 0 {
+        return Ok(AnomalyOutcome {
+            outcome: "no_observations".to_owned(),
+            evaluated: data.evaluated,
+            total_anomalies: 0,
+            observations: Vec::new(),
+            truncated: false,
+            note: Some(format!(
+                "No values fell outside the {label} bounds ({}) {} threshold {threshold}.",
+                observation_expected_range(&data.low, &data.high),
+                statistic_name(*statistic)
+            )),
+            elapsed_ms: elapsed,
+            limits: AnomalyOutcome::limits(),
+        });
+    }
+    let expected = observation_expected_range(&data.low, &data.high);
+    let reason = format!(
+        "Value lies outside the {label} bounds ({expected}) using multiplier {threshold}; {spread_label} = {}.",
+        data.spread
+    );
+    let column_name = column.trim_matches('"').replace("\"\"", "\"");
+    let mut observations = Vec::new();
+    for (record_key, value) in sample_pairs(&data.sample)? {
+        if record_key.chars().count() > 256 {
+            continue;
+        }
+        observations.push(AnomalyObservation {
+            method: "numeric_outlier".to_owned(),
+            reason: reason.clone(),
+            observed: value,
+            expected: expected.clone(),
+            record_reference: Some(record_key),
+            column: Some(column_name.clone()),
+        });
+    }
+    let truncated = data.violations > observations.len() as i64;
+    Ok(AnomalyOutcome {
+        outcome: "observations".to_owned(),
+        evaluated: data.evaluated,
+        total_anomalies: data.violations,
+        observations,
+        truncated,
+        note: truncated.then(|| {
+            format!(
+                "Showing at most {OBSERVATION_LIMIT} record observations of {}.",
+                data.violations
+            )
+        }),
+        elapsed_ms: elapsed,
+        limits: AnomalyOutcome::limits(),
+    })
+}
+
+fn statistic_name(statistic: crate::features::anomalies::OutlierStatistic) -> &'static str {
+    match statistic {
+        crate::features::anomalies::OutlierStatistic::Iqr => "IQR",
+        crate::features::anomalies::OutlierStatistic::ZScore => "Z-score",
+        crate::features::anomalies::OutlierStatistic::Mad => "MAD",
+    }
+}
+
+async fn anomaly_status_distribution(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    spec: &crate::features::anomalies::AnomalySpec,
+    table: sqlx::postgres::types::Oid,
+    started: Instant,
+) -> AppResult<crate::features::anomalies::AnomalyOutcome> {
+    use crate::features::anomalies::{
+        AnomalyMethod, AnomalyObservation, AnomalyOutcome, OBSERVATION_LIMIT,
+    };
+    let AnomalyMethod::StatusDistribution {
+        expected,
+        minimum_share_percent,
+    } = &spec.method
+    else {
+        return Err(AppError::internal());
+    };
+    let column = spec
+        .column
+        .as_deref()
+        .ok_or_else(|| AppError::validation("Choose a status column."))?;
+    let key = spec
+        .key_column
+        .as_deref()
+        .ok_or_else(|| AppError::validation("Choose a key column."))?;
+    let column_type = verification_column(tx, table, column, false).await?;
+    verification_column(tx, table, key, true).await?;
+    if !matches!(column_type.as_str(), "text" | "varchar") {
+        return Err(AppError::validation(
+            "Status distributions require a text or varchar status column.",
+        ));
+    }
+    let source = format!(
+        "{}.{}",
+        quote_identifier(&spec.schema)?,
+        quote_identifier(&spec.table)?
+    );
+    let key = quote_identifier(key)?;
+    let column = quote_identifier(column)?;
+    let sql = format!(
+        "WITH grouped AS MATERIALIZED (
+            SELECT s.{column}::pg_catalog.text AS value,
+                   pg_catalog.count(*) AS n,
+                   pg_catalog.min(pg_catalog.left(s.{key}::pg_catalog.text, 257)) AS sample_key
+            FROM ONLY {source} s
+            WHERE s.{column} IS NOT NULL
+            GROUP BY s.{column}
+            ORDER BY n DESC, value
+            LIMIT 100
+        )
+        SELECT (SELECT pg_catalog.count(*) FROM ONLY {source} s WHERE s.{column} IS NOT NULL) AS evaluated,
+               (SELECT pg_catalog.count(DISTINCT s.{column}::pg_catalog.text) FROM ONLY {source} s WHERE s.{column} IS NOT NULL) AS distinct_values,
+               coalesce((SELECT pg_catalog.json_agg(pg_catalog.json_build_array(value, n, sample_key) ORDER BY n DESC, value) FROM grouped), '[]'::pg_catalog.json)::pg_catalog.text AS sample"
+    );
+    let row = sqlx::query(&sql)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(errors::query)?;
+    let evaluated: i64 = row.try_get("evaluated").map_err(|_| AppError::storage())?;
+    let distinct: i64 = row
+        .try_get("distinct_values")
+        .map_err(|_| AppError::storage())?;
+    let sample: String = row.try_get("sample").map_err(|_| AppError::storage())?;
+    let elapsed = started.elapsed().as_millis() as u64;
+    if evaluated < i64::from(spec.minimum_sample) {
+        return Ok(AnomalyOutcome::inconclusive(
+            evaluated,
+            format!(
+                "Insufficient non-null values: observed {evaluated}, required {}.",
+                spec.minimum_sample
+            ),
+            elapsed,
+        ));
+    }
+    let groups: Vec<(String, i64, String)> =
+        serde_json::from_str(&sample).map_err(|_| AppError::storage())?;
+    let truncated = distinct > 100;
+    let column_name = column.trim_matches('"').replace("\"\"", "\"");
+    let mut observations = Vec::new();
+    let share = |count: i64| {
+        if evaluated > 0 {
+            count as f64 * 100.0 / evaluated as f64
+        } else {
+            0.0
+        }
+    };
+    for (value, count, sample_key) in &groups {
+        if expected.iter().any(|item| item == value) {
+            continue;
+        }
+        observations.push(AnomalyObservation {
+            method: "status_distribution".to_owned(),
+            reason: format!(
+                "Status value is not in the configured expected statuses ({}).",
+                expected.join(", ")
+            ),
+            observed: format!("{value}: {count} records ({:.2}%)", share(*count)),
+            expected: format!("one of: {}", expected.join(", ")),
+            record_reference: (sample_key.chars().count() <= 256).then(|| sample_key.clone()),
+            column: Some(column_name.clone()),
+        });
+    }
+    match minimum_share_percent {
+        Some(limit) => {
+            let limit = limit.parse::<f64>().unwrap_or(0.0);
+            for value in expected {
+                let (count, sample_key) = groups
+                    .iter()
+                    .find(|(candidate, _, _)| candidate == value)
+                    .map(|(_, count, key)| (*count, Some(key.clone())))
+                    .unwrap_or((0, None));
+                let observed_share = share(count);
+                if observed_share + f64::EPSILON < limit {
+                    observations.push(AnomalyObservation {
+                        method: "status_distribution".to_owned(),
+                        reason: "Expected status share is below the configured minimum.".to_owned(),
+                        observed: format!("{value}: {count} records ({observed_share:.2}%)"),
+                        expected: format!("{value} at least {limit}% of non-null statuses"),
+                        record_reference: sample_key.filter(|key| key.chars().count() <= 256),
+                        column: Some(column_name.clone()),
+                    });
+                }
+            }
+        }
+        None => {
+            for value in expected {
+                if !groups.iter().any(|(candidate, _, _)| candidate == value) {
+                    observations.push(AnomalyObservation {
+                        method: "status_distribution".to_owned(),
+                        reason: "Configured expected status was not observed.".to_owned(),
+                        observed: format!("{value}: 0 records (0.00%)"),
+                        expected: format!("{value} present in the dataset"),
+                        record_reference: None,
+                        column: Some(column_name.clone()),
+                    });
+                }
+            }
+        }
+    }
+    let total_anomalies = observations.len() as i64;
+    if observations.is_empty() && truncated {
+        return Ok(AnomalyOutcome::inconclusive(
+            evaluated,
+            "More than 100 distinct status values were found; distribution analysis is incomplete.",
+            elapsed,
+        ));
+    }
+    if observations.is_empty() {
+        return Ok(AnomalyOutcome {
+            outcome: "no_observations".to_owned(),
+            evaluated,
+            total_anomalies: 0,
+            observations: Vec::new(),
+            truncated,
+            note: Some(
+                "Observed status distribution matches the configured expectation.".to_owned(),
+            ),
+            elapsed_ms: elapsed,
+            limits: AnomalyOutcome::limits(),
+        });
+    }
+    let observations_truncated = observations.len() > OBSERVATION_LIMIT;
+    observations.truncate(OBSERVATION_LIMIT);
+    let truncated = truncated || observations_truncated;
+    let note = if truncated {
+        if distinct > 100 {
+            Some("Distribution analysis was limited to 100 distinct status values, and observation samples are capped at 50.".to_owned())
+        } else {
+            Some(format!(
+                "Showing at most {OBSERVATION_LIMIT} status observations of {total_anomalies}."
+            ))
+        }
+    } else {
+        None
+    };
+    Ok(AnomalyOutcome {
+        outcome: "observations".to_owned(),
+        evaluated,
+        total_anomalies,
+        observations,
+        truncated,
+        note,
+        elapsed_ms: elapsed,
+        limits: AnomalyOutcome::limits(),
+    })
+}
+
 #[async_trait]
 impl DatabaseConnection for PostgresConnection {
     fn server_info(&self) -> &ServerInfo {
@@ -552,6 +1236,328 @@ impl DatabaseConnection for PostgresConnection {
             self.config.read_only,
         )
         .await
+    }
+
+    async fn verification_snapshot(
+        &self,
+        spec: &crate::features::verification::SnapshotSpec,
+    ) -> AppResult<crate::features::verification::SnapshotData> {
+        use crate::features::verification::SnapshotData;
+        spec.validate()?;
+        self.check_investigation_role().await?;
+        let pool = self.pool_for(Some(&spec.database)).await?;
+        let mut tx = pool
+            .begin_with("BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ")
+            .await
+            .map_err(errors::query)?;
+        sqlx::query("SET LOCAL statement_timeout='15s'")
+            .execute(&mut *tx)
+            .await
+            .map_err(errors::query)?;
+        sqlx::query("SET LOCAL lock_timeout='2s'")
+            .execute(&mut *tx)
+            .await
+            .map_err(errors::query)?;
+        sqlx::query("SET LOCAL search_path=pg_catalog")
+            .execute(&mut *tx)
+            .await
+            .map_err(errors::query)?;
+        sqlx::query("SET LOCAL TimeZone='UTC'")
+            .execute(&mut *tx)
+            .await
+            .map_err(errors::query)?;
+        sqlx::query("SET LOCAL DateStyle='ISO, YMD'")
+            .execute(&mut *tx)
+            .await
+            .map_err(errors::query)?;
+        let table = lock_verification_table(&mut tx, &spec.schema, &spec.table).await?;
+        let key_type = verification_column(&mut tx, table, &spec.key_column, true).await?;
+        let mut column_types = Vec::new();
+        for column in &spec.columns {
+            column_types.push(verification_column(&mut tx, table, column, false).await?);
+        }
+        let key = quote_identifier(&spec.key_column)?;
+        let values = std::iter::once(&spec.key_column)
+            .chain(&spec.columns)
+            .map(|column| {
+                quote_identifier(column).map(|column| format!("left({column}::text,1025)"))
+            })
+            .collect::<AppResult<Vec<_>>>()?
+            .join(",");
+        let source = format!(
+            "{}.{}",
+            quote_identifier(&spec.schema)?,
+            quote_identifier(&spec.table)?
+        );
+        let key_filter = if spec.key_filter.is_some() {
+            format!(" WHERE {key} = $1::pg_catalog.text::pg_catalog.{key_type}")
+        } else {
+            String::new()
+        };
+        let sql = format!(
+            "SELECT ARRAY[{values}] FROM ONLY {source}{key_filter} ORDER BY {key} LIMIT 101"
+        );
+        let mut query = sqlx::query_scalar(&sql);
+        if let Some(value) = &spec.key_filter {
+            query = query.bind(value);
+        }
+        let mut rows: Vec<Vec<Option<String>>> =
+            query.fetch_all(&mut *tx).await.map_err(errors::query)?;
+        tx.rollback().await.map_err(errors::query)?;
+        let mut truncated = rows.len() > 100;
+        rows.truncate(100);
+        // Drop oversized rows rather than persisting values that resemble complete cells.
+        rows.retain(|row| {
+            let keep = row.first().is_some_and(Option::is_some)
+                && row
+                    .iter()
+                    .flatten()
+                    .all(|cell| cell.chars().count() <= 1024);
+            truncated |= !keep;
+            keep
+        });
+        Ok(SnapshotData {
+            key_type,
+            column_types,
+            rows,
+            truncated,
+        })
+    }
+
+    async fn verify_rule(
+        &self,
+        id: &str,
+        config: &crate::features::verification::Config,
+    ) -> AppResult<crate::features::verification::Outcome> {
+        use crate::features::verification::{self, Check, Outcome};
+        self.check_investigation_role().await?;
+        let plan = verification::plan(config)?;
+        let pool = self.pool_for(Some(&config.database)).await?;
+        let mut db = pool.acquire().await.map_err(errors::connect)?;
+        db.close_on_drop();
+        let mut tx = db
+            .begin_with("BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ")
+            .await
+            .map_err(errors::query)?;
+        sqlx::query("SELECT pg_catalog.set_config('statement_timeout', $1, true), pg_catalog.set_config('lock_timeout', '2s', true), pg_catalog.set_config('search_path', 'pg_catalog', true), pg_catalog.set_config('TimeZone', 'UTC', true), pg_catalog.set_config('DateStyle', 'ISO, YMD', true)")
+            .bind(format!("{}ms", verification::TIMEOUT_MS)).execute(&mut *tx).await.map_err(errors::query)?;
+        let (pid, database) = sqlx::query_as(
+            "SELECT pg_catalog.pg_backend_pid(), pg_catalog.current_database()::text",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(errors::query)?;
+        let entry = self.register_execution(id, pid, database).await?;
+        let started = Instant::now();
+        let execution = tokio::time::timeout(Duration::from_millis(u64::from(verification::TIMEOUT_MS) + 1000), async {
+            let table = lock_verification_table(&mut tx, &config.schema, &config.table).await?;
+            let count_only = matches!(config.check, Check::RowCount { .. });
+            let subject = if count_only {
+                String::new()
+            } else {
+                verification_column(&mut tx, table, &config.key_column, true).await?;
+                verification_column(&mut tx, table, &config.column, false).await?
+            };
+            match &config.check {
+                Check::Range { minimum, maximum } => {
+                    if !matches!(subject.as_str(), "int2"|"int4"|"int8"|"numeric") {
+                        return Err(AppError::validation("Decimal ranges require an exact numeric column."));
+                    }
+                    let ordered: bool = sqlx::query_scalar("SELECT $1::text::numeric <= $2::text::numeric")
+                        .bind(minimum).bind(maximum).fetch_one(&mut *tx).await.map_err(errors::query)?;
+                    if !ordered { return Err(AppError::validation("The minimum must be less than or equal to the maximum.")); }
+                }
+                Check::Ordered { other_column } => {
+                    let other = verification_column(&mut tx, table, other_column, false).await?;
+                    if other != subject || !matches!(subject.as_str(), "int2"|"int4"|"int8"|"numeric"|"date"|"timestamp"|"timestamptz") {
+                        return Err(AppError::validation("Choose two date, timestamp or exact numeric columns of the same type."));
+                    }
+                }
+                Check::Balance { source_total, source_join, related_schema, related_table, related_join,
+                    related_amount, related_status, .. } => {
+                    let exact = |name: &str| matches!(name,"int2"|"int4"|"int8"|"numeric");
+                    let total = verification_column(&mut tx, table, source_total, false).await?;
+                    let source_key = verification_column(&mut tx, table, source_join, true).await?;
+                    let related = lock_verification_table(&mut tx, related_schema, related_table).await?;
+                    let related_key = verification_column(&mut tx, related, related_join, false).await?;
+                    let amount = verification_column(&mut tx, related, related_amount, false).await?;
+                    let status = verification_column(&mut tx, related, related_status, false).await?;
+                    if !exact(&subject) || !exact(&total) || !exact(&amount) || source_key != related_key
+                        || !matches!(status.as_str(),"text"|"varchar") {
+                        return Err(AppError::validation("Use exact numeric amounts, matching key types and a text payment status."));
+                    }
+                }
+                Check::Orphan { related_schema, related_table, related_column } => {
+                    let related = lock_verification_table(&mut tx, related_schema, related_table).await?;
+                    let other = verification_column(&mut tx, related, related_column, true).await?;
+                    if other != subject { return Err(AppError::validation("Match columns of the same PostgreSQL type.")); }
+                }
+                _ => {}
+            }
+            let mut query = sqlx::query_as::<_, (i64, i64, String)>(&plan.sql);
+            for value in &plan.values { query = query.bind(value); }
+            let (evaluated, violations, sample) = query.fetch_one(&mut *tx).await.map_err(errors::query)?;
+            let mut keys: Vec<String> = serde_json::from_str(&sample).map_err(|_| AppError::internal())?;
+            keys.retain(|key| key.chars().count() <= 256);
+            tx.rollback().await.map_err(errors::query)?;
+            let outcome = if evaluated == 0 && !count_only { "inconclusive" }
+                else if violations > i64::from(config.permitted_violations) { "failed" } else { "passed" };
+            Ok(Outcome { evaluated: evaluated.to_string(), violations: violations.to_string(),
+                truncated: !count_only && violations > keys.len() as i64, keys, outcome: outcome.to_owned(),
+                elapsed_ms: started.elapsed().as_millis() as u64, sql: plan.sql })
+        }).await;
+        self.finish_execution(id).await;
+        if entry.cancelled.load(Ordering::SeqCst) {
+            return Err(AppError::new(
+                ErrorCode::QueryCancelled,
+                "Verification cancelled.",
+            ));
+        }
+        execution.map_err(|_| AppError::new(ErrorCode::QueryTimeout, "Verification timed out."))?
+    }
+
+    async fn comparison_rows(
+        &self,
+        spec: &crate::features::comparison::DatasetSpec,
+    ) -> AppResult<crate::features::comparison::DatasetRows> {
+        use crate::features::comparison::{DatasetRows, MAX_COLUMNS, MAX_KEY_CHARS, MAX_ROWS};
+        spec.validate(MAX_COLUMNS)?;
+        self.check_investigation_role().await?;
+        let pool = self.pool_for(Some(&spec.database)).await?;
+        let mut db = pool.acquire().await.map_err(errors::connect)?;
+        db.close_on_drop();
+        let mut tx = db
+            .begin_with("BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ")
+            .await
+            .map_err(errors::query)?;
+        sqlx::query("SELECT pg_catalog.set_config('statement_timeout', $1, true), pg_catalog.set_config('lock_timeout', '2s', true), pg_catalog.set_config('search_path', 'pg_catalog', true), pg_catalog.set_config('TimeZone', 'UTC', true), pg_catalog.set_config('DateStyle', 'ISO, YMD', true)")
+            .bind("20000ms")
+            .execute(&mut *tx)
+            .await
+            .map_err(errors::query)?;
+        let table = lock_verification_table(&mut tx, &spec.schema, &spec.table).await?;
+        let key_type = verification_column(&mut tx, table, &spec.key_column, true).await?;
+        let mut column_types = Vec::new();
+        for column in &spec.columns {
+            column_types.push(verification_column(&mut tx, table, column, false).await?);
+        }
+        let key = quote_identifier(&spec.key_column)?;
+        let values = std::iter::once(&spec.key_column)
+            .chain(&spec.columns)
+            .map(|column| {
+                quote_identifier(column).map(|column| format!("left({column}::text,1025)"))
+            })
+            .collect::<AppResult<Vec<_>>>()?
+            .join(",");
+        let source = format!(
+            "{}.{}",
+            quote_identifier(&spec.schema)?,
+            quote_identifier(&spec.table)?
+        );
+        let key_filter = if spec.key_filter.is_some() {
+            format!(" WHERE {key} = $1::pg_catalog.text::pg_catalog.{key_type}")
+        } else {
+            String::new()
+        };
+        let sql = format!(
+            "SELECT ARRAY[{values}] FROM ONLY {source}{key_filter} ORDER BY {key} LIMIT {}",
+            MAX_ROWS + 1
+        );
+        let mut query = sqlx::query_scalar(&sql);
+        if let Some(value) = &spec.key_filter {
+            query = query.bind(value);
+        }
+        let mut rows: Vec<Vec<Option<String>>> =
+            query.fetch_all(&mut *tx).await.map_err(errors::query)?;
+        let _ = tx.rollback().await;
+        let mut truncated = rows.len() > MAX_ROWS;
+        rows.truncate(MAX_ROWS);
+        rows.retain(|row| {
+            let keep = row.first().is_some_and(Option::is_some)
+                && row
+                    .iter()
+                    .flatten()
+                    .all(|cell| cell.chars().count() <= 1024);
+            if !keep {
+                truncated = true;
+            }
+            keep
+        });
+        let _ = MAX_KEY_CHARS;
+        Ok(DatasetRows {
+            key_type,
+            column_types,
+            rows,
+            truncated,
+        })
+    }
+
+    async fn detect_anomalies(
+        &self,
+        id: &str,
+        spec: &crate::features::anomalies::AnomalySpec,
+    ) -> AppResult<crate::features::anomalies::AnomalyOutcome> {
+        use crate::features::anomalies::{AnomalyMethod, OBSERVATION_LIMIT, RUN_TIMEOUT_MS};
+        let _ = OBSERVATION_LIMIT;
+        crate::features::anomalies::validate(spec)?;
+        if matches!(spec.method, AnomalyMethod::SnapshotChange { .. }) {
+            return Err(AppError::validation(
+                "Snapshot change detection runs locally against stored snapshots.",
+            ));
+        }
+        self.check_investigation_role().await?;
+        let pool = self.pool_for(Some(&spec.database)).await?;
+        let mut db = pool.acquire().await.map_err(errors::connect)?;
+        db.close_on_drop();
+        let mut tx = db
+            .begin_with("BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ")
+            .await
+            .map_err(errors::query)?;
+        sqlx::query("SELECT pg_catalog.set_config('statement_timeout', $1, true), pg_catalog.set_config('lock_timeout', '2s', true), pg_catalog.set_config('search_path', 'pg_catalog', true), pg_catalog.set_config('TimeZone', 'UTC', true), pg_catalog.set_config('DateStyle', 'ISO, YMD', true)")
+            .bind(format!("{RUN_TIMEOUT_MS}ms"))
+            .execute(&mut *tx)
+            .await
+            .map_err(errors::query)?;
+        let (pid, database) = sqlx::query_as(
+            "SELECT pg_catalog.pg_backend_pid(), pg_catalog.current_database()::text",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(errors::query)?;
+        let entry = self.register_execution(id, pid, database).await?;
+        let started = Instant::now();
+        let execution = tokio::time::timeout(
+            Duration::from_millis(u64::from(RUN_TIMEOUT_MS) + 1000),
+            async {
+                let table = lock_verification_table(&mut tx, &spec.schema, &spec.table).await?;
+                match &spec.method {
+                    AnomalyMethod::Threshold { .. } => {
+                        anomaly_threshold(&mut tx, spec, table, started).await
+                    }
+                    AnomalyMethod::RowCount { .. } => {
+                        anomaly_row_count(&mut tx, spec, table, started).await
+                    }
+                    AnomalyMethod::NumericOutlier { .. } => {
+                        anomaly_outlier(&mut tx, spec, table, started).await
+                    }
+                    AnomalyMethod::StatusDistribution { .. } => {
+                        anomaly_status_distribution(&mut tx, spec, table, started).await
+                    }
+                    AnomalyMethod::SnapshotChange { .. } => Err(AppError::internal()),
+                }
+            },
+        )
+        .await;
+        let _ = tx.rollback().await;
+        self.finish_execution(id).await;
+        if entry.cancelled.load(Ordering::SeqCst) {
+            return Err(AppError::new(
+                ErrorCode::QueryCancelled,
+                "Anomaly detection cancelled.",
+            ));
+        }
+        execution
+            .map_err(|_| AppError::new(ErrorCode::QueryTimeout, "Anomaly detection timed out."))?
     }
 
     async fn check_investigation_role(&self) -> AppResult<()> {

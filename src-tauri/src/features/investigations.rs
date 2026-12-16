@@ -554,6 +554,93 @@ pub async fn delete_entry(
     Ok(())
 }
 
+pub(crate) async fn append_verification_evidence(
+    tx: &mut Transaction<'_, Sqlite>,
+    case: &str,
+    body: EntryBody,
+) -> AppResult<String> {
+    let kind = body.kind();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM investigation_entries WHERE investigation_id=? AND kind=?",
+    )
+    .bind(case)
+    .bind(kind)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| AppError::storage())?;
+    if count >= 1000 {
+        return Err(AppError::validation(
+            "Delete unused investigation entries before adding more evidence.",
+        ));
+    }
+    let id = uuid();
+    let now = timestamp();
+    let payload = serde_json::to_string(&body).map_err(|_| AppError::storage())?;
+    sqlx::query("INSERT INTO investigation_entries VALUES(?,?,?,?,?,?)")
+        .bind(&id)
+        .bind(case)
+        .bind(kind)
+        .bind(payload)
+        .bind(&now)
+        .bind(&now)
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| AppError::storage())?;
+    Ok(id)
+}
+
+pub(crate) async fn record_anomaly_activity(
+    tx: &mut Transaction<'_, Sqlite>,
+    case: &str,
+    finding: bool,
+) -> AppResult<()> {
+    let now = timestamp();
+    activity(
+        tx,
+        case,
+        if finding {
+            "Anomaly observation added"
+        } else {
+            "Anomaly run linked"
+        },
+        &now,
+    )
+    .await?;
+    sqlx::query("UPDATE investigations SET updated_at=? WHERE id=?")
+        .bind(now)
+        .bind(case)
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| AppError::storage())?;
+    Ok(())
+}
+
+pub(crate) async fn record_verification_activity(
+    tx: &mut Transaction<'_, Sqlite>,
+    case: &str,
+    finding: bool,
+) -> AppResult<()> {
+    let now = timestamp();
+    activity(
+        tx,
+        case,
+        if finding {
+            "Verification observation added"
+        } else {
+            "Verification run linked"
+        },
+        &now,
+    )
+    .await?;
+    sqlx::query("UPDATE investigations SET updated_at=? WHERE id=?")
+        .bind(now)
+        .bind(case)
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| AppError::storage())?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

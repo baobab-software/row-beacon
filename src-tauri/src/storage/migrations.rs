@@ -7,6 +7,11 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../../migrations/0001_initial.sql")),
     (2, include_str!("../../migrations/0002_query_workspace.sql")),
     (3, include_str!("../../migrations/0003_investigations.sql")),
+    (4, include_str!("../../migrations/0004_verification.sql")),
+    (
+        5,
+        include_str!("../../migrations/0005_verification_analysis.sql"),
+    ),
 ];
 
 pub async fn apply(pool: &SqlitePool) -> AppResult<()> {

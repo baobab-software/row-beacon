@@ -361,3 +361,39 @@ INSERT INTO investigation_demo.registrations VALUES(1,'incomplete@example.test',
 
 GRANT USAGE ON SCHEMA investigation_demo TO rowbeacon_readonly;
 GRANT SELECT ON ALL TABLES IN SCHEMA investigation_demo TO rowbeacon_readonly;
+
+CREATE TABLE IF NOT EXISTS investigation_demo.verification_invoices (
+    id bigint PRIMARY KEY,
+    total_cents numeric NOT NULL,
+    balance_cents numeric NOT NULL
+);
+CREATE TABLE IF NOT EXISTS investigation_demo.verification_payments (
+    id bigint PRIMARY KEY,
+    invoice_id bigint NOT NULL REFERENCES investigation_demo.verification_invoices(id),
+    amount_cents numeric NOT NULL,
+    status text NOT NULL
+);
+INSERT INTO investigation_demo.verification_invoices VALUES (1, 150000.01, 20000.01), (2, 9000, 3000) ON CONFLICT DO NOTHING;
+INSERT INTO investigation_demo.verification_payments VALUES
+    (1, 1, 100000, 'settled'), (2, 1, 30000, 'failed'), (3, 2, 6000, 'settled')
+ON CONFLICT DO NOTHING;
+GRANT SELECT ON investigation_demo.verification_invoices, investigation_demo.verification_payments TO rowbeacon_readonly;
+
+-- Deterministic numeric, zero-variance and status distribution scenarios for
+-- explainable anomaly detection.
+CREATE TABLE IF NOT EXISTS analytics.anomaly_metrics (
+    id              bigint PRIMARY KEY,
+    metric          numeric NOT NULL,
+    constant_metric numeric NOT NULL,
+    status          text    NOT NULL,
+    changed_at      timestamptz NOT NULL
+);
+INSERT INTO analytics.anomaly_metrics (id, metric, constant_metric, status, changed_at)
+SELECT series,
+       CASE WHEN series = 40 THEN 10000 ELSE 10 + series END,
+       5,
+       CASE WHEN series % 10 = 0 THEN 'legacy' ELSE 'active' END,
+       timestamptz '2026-02-01 00:00:00+00' + (series || ' hours')::interval
+FROM generate_series(1, 40) AS series
+ON CONFLICT (id) DO NOTHING;
+GRANT SELECT ON analytics.anomaly_metrics TO rowbeacon_readonly;

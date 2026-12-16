@@ -51,6 +51,24 @@ pub trait DatabaseConnection: Send + Sync {
     async fn close(&self) -> AppResult<()>;
 
     async fn execute(&self, request: QueryRequest) -> AppResult<QueryResult>;
+    async fn verification_snapshot(
+        &self,
+        spec: &crate::features::verification::SnapshotSpec,
+    ) -> AppResult<crate::features::verification::SnapshotData>;
+    async fn verify_rule(
+        &self,
+        id: &str,
+        config: &crate::features::verification::Config,
+    ) -> AppResult<crate::features::verification::Outcome>;
+    async fn comparison_rows(
+        &self,
+        spec: &crate::features::comparison::DatasetSpec,
+    ) -> AppResult<crate::features::comparison::DatasetRows>;
+    async fn detect_anomalies(
+        &self,
+        id: &str,
+        spec: &crate::features::anomalies::AnomalySpec,
+    ) -> AppResult<crate::features::anomalies::AnomalyOutcome>;
     async fn check_investigation_role(&self) -> AppResult<()>;
     async fn execute_investigation(&self, request: QueryRequest) -> AppResult<QueryResult>;
     /// Cancel one specific execution on this connection. Returns false when
