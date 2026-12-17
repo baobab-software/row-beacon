@@ -10,27 +10,100 @@ use crate::database::query::{
 use crate::features::query_library::{self, HistoryEntry, HistoryPreferences, SavedQuery};
 use serde::Deserialize;
 use std::collections::{HashMap, hash_map::Entry};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::State;
 
 struct Job {
     workspace: String,
-    connection: Arc<dyn DatabaseConnection>,
+    connection: Option<Arc<dyn DatabaseConnection>>,
+    cancel_requested: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
 pub struct RunningQueries(Mutex<HashMap<String, Job>>);
 
-struct JobGuard<'a> {
+pub(super) struct JobGuard<'a> {
     jobs: &'a RunningQueries,
     id: &'a str,
+    cancel_requested: Arc<AtomicBool>,
 }
 impl Drop for JobGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut jobs) = self.jobs.0.lock() {
             jobs.remove(self.id);
         }
+    }
+}
+
+impl JobGuard<'_> {
+    pub(super) fn cancellation_flag(&self) -> &AtomicBool {
+        &self.cancel_requested
+    }
+
+    /// True when Stop was requested before the operation launched its query.
+    pub(super) fn cancellation_requested(&self) -> bool {
+        self.cancellation_flag().load(Ordering::SeqCst)
+    }
+}
+
+impl RunningQueries {
+    pub(super) fn active_ids(&self, workspace: &str) -> AppResult<Vec<String>> {
+        let jobs = self.0.lock().map_err(|_| AppError::internal())?;
+        Ok(jobs
+            .iter()
+            .filter(|(_, job)| job.workspace == workspace)
+            .map(|(id, _)| id.clone())
+            .collect())
+    }
+
+    fn insert<'a>(
+        &'a self,
+        id: &'a str,
+        workspace: String,
+        connection: Option<Arc<dyn DatabaseConnection>>,
+    ) -> AppResult<JobGuard<'a>> {
+        let mut running = self.0.lock().map_err(|_| AppError::internal())?;
+        match running.entry(id.to_owned()) {
+            Entry::Vacant(entry) => {
+                let cancel_requested = Arc::new(AtomicBool::new(false));
+                entry.insert(Job {
+                    workspace,
+                    connection,
+                    cancel_requested: Arc::clone(&cancel_requested),
+                });
+                Ok(JobGuard {
+                    jobs: self,
+                    id,
+                    cancel_requested,
+                })
+            }
+            Entry::Occupied(_) => Err(AppError::validation("This operation is already running.")),
+        }
+    }
+
+    /// Register an operation before its database connection is available so
+    /// Stop can prevent it from launching once the connection is acquired.
+    pub(super) fn register_pending<'a>(
+        &'a self,
+        id: &'a str,
+        workspace: String,
+    ) -> AppResult<JobGuard<'a>> {
+        self.insert(id, workspace, None)
+    }
+
+    pub(super) fn attach_connection(
+        &self,
+        id: &str,
+        connection: Arc<dyn DatabaseConnection>,
+    ) -> AppResult<()> {
+        let mut running = self.0.lock().map_err(|_| AppError::internal())?;
+        let job = running
+            .get_mut(id)
+            .ok_or_else(|| AppError::validation("This operation is no longer running."))?;
+        job.connection = Some(connection);
+        Ok(())
     }
 }
 
@@ -200,6 +273,8 @@ pub async fn run_query(
     }
     let services = state.services()?;
     let workspace = services.active_workspace_id().await?;
+    let id = input.query.execution_id.clone();
+    let guard = jobs.register_pending(&id, workspace.clone())?;
     let investigation = input.investigation_id.as_deref();
     let connection = if let Some(case) = investigation {
         let (connection, id) =
@@ -216,25 +291,7 @@ pub async fn run_query(
             .live_connection(&workspace, &input.id)
             .await?
     };
-    let id = input.query.execution_id.clone();
-    {
-        let mut running = jobs.0.lock().map_err(|_| AppError::internal())?;
-        match running.entry(id.clone()) {
-            Entry::Vacant(entry) => {
-                entry.insert(Job {
-                    workspace: workspace.clone(),
-                    connection: Arc::clone(&connection),
-                });
-            }
-            Entry::Occupied(_) => {
-                return Err(AppError::validation("This query is already running."));
-            }
-        }
-    }
-    let guard = JobGuard {
-        jobs: &jobs,
-        id: &id,
-    };
+    jobs.attach_connection(&id, Arc::clone(&connection))?;
     let executed_at = query_library::timestamp();
     let start = Instant::now();
     let database = input
@@ -246,7 +303,12 @@ pub async fn run_query(
     let history_sql = input.query.sql.clone();
     let explain = input.query.explain;
     let profile = services.connections.profile(&workspace, &input.id).await?;
-    let mut result = if investigation.is_some() {
+    let mut result = if guard.cancellation_requested() {
+        Err(AppError::new(
+            ErrorCode::QueryCancelled,
+            "The query was cancelled.",
+        ))
+    } else if investigation.is_some() {
         connection.execute_investigation(input.query).await
     } else {
         connection.execute(input.query).await
@@ -364,23 +426,37 @@ pub async fn stop_query(
     operation_id: String,
 ) -> AppResult<bool> {
     let workspace = state.services()?.active_workspace_id().await?;
-    // A job may still be acquiring or configuring its physical connection
-    // when Stop is pressed. Retry registration briefly without locking it.
-    for _ in 0..40 {
-        let connection = jobs
-            .0
-            .lock()
-            .map_err(|_| AppError::internal())?
-            .get(&operation_id)
-            .filter(|job| job.workspace == workspace)
-            .map(|job| Arc::clone(&job.connection));
-        let Some(connection) = connection else {
-            return Ok(false);
+    // A job may still be registering, acquiring or configuring its physical
+    // connection when Stop is pressed. Retry briefly without locking it.
+    for attempt in 0..40 {
+        let connection = {
+            let mut running = jobs.0.lock().map_err(|_| AppError::internal())?;
+            running
+                .get_mut(&operation_id)
+                .filter(|job| job.workspace == workspace)
+                .map(|job| {
+                    job.cancel_requested.store(true, Ordering::SeqCst);
+                    job.connection.as_ref().map(Arc::clone)
+                })
         };
-        if connection.cancel(&operation_id).await? {
-            return Ok(true);
+        match connection {
+            None => {
+                if attempt >= 20 {
+                    return Ok(false);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            // The command has registered the operation but has not acquired a
+            // database connection yet. It will see the cancellation request
+            // and skip launching its query.
+            Some(None) => return Ok(true),
+            Some(Some(connection)) => {
+                if connection.cancel(&operation_id).await? {
+                    return Ok(true);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     Err(AppError::new(
         ErrorCode::QueryFailed,

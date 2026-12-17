@@ -1,3 +1,4 @@
+import VerificationPage from "../verification/VerificationPage";
 import { useEffect, useState } from "react";
 import { secondaryButton } from "../../components/ui/WorkspaceButtons";
 import {
@@ -35,6 +36,7 @@ const sections = [
   "Notes",
   "Findings",
   "Activity",
+  "Verification",
 ] as const;
 type Section = (typeof sections)[number];
 
@@ -351,6 +353,9 @@ export default function InvestigationsPage() {
             >
               Connect to {connection.name}
             </button>
+          )}
+          {section === "Verification" && (
+            <VerificationPage key={item.id} investigationId={item.id} />
           )}
           {section === "Overview" && (
             <div className="grid gap-3 rounded-xl border border-workspace-border bg-workspace-card p-4">

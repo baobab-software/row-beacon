@@ -1,6 +1,6 @@
 [package]
 name = "row-beacon"
-version = "0.4.0"
+version = "0.5.0"
 description = "A multi-database desktop client by Baobab Software for exploring schemas, browsing tables, and reviewing SQL before it runs."
 authors = ["Baobab Software"]
 edition = "2024"

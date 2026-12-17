@@ -5,6 +5,14 @@ All notable changes to RowBeacon are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - Unreleased
+
+- Added versioned PostgreSQL rules with tags, timestamps, immutable configuration history, suites, verification runs and unverified investigation observation links.
+- Added verification checks for completeness, duplicates, permitted values, ordering, exact numeric ranges, missing relationships, row counts, and invoice balances, plus mapping-based payment/customer/order/registration templates.
+- Added deterministic anomaly detection (threshold, row count, IQR/z-score/MAD numeric outliers, status distribution, snapshot change) with explainable observations, inconclusive handling, bounded samples, restart-safe run history, and investigation linking that records findings only as `observation`.
+- Added bounded local snapshots and exact snapshot comparison, plus workspace-scoped dataset comparison for live tables (including cross-connection/schema reads) and snapshots with explicit key matching, ignored columns, exact/trimmed/case-insensitive normalization, and comparison history.
+- Added migration 0005 for anomaly definitions/runs and comparison history; expanded live PostgreSQL 16 integration coverage for guardrails, read-only enforcement, persistence, and synthetic anomaly scenarios.
+
 ## [0.4.0] - Unreleased
 
 - Added the workspace-scoped PostgreSQL investigation lifecycle and migration 0003.

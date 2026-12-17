@@ -14,7 +14,7 @@ Windows · macOS · Linux (target platforms)
 
 </div>
 
-> **Development status:** RowBeacon is in early development. v0.4.0 adds a read-only investigation workspace to the PostgreSQL desktop client. Release status and supported installers are listed on GitHub.
+> **Development status:** RowBeacon is in early development. v0.5.0 adds versioned verification, deterministic anomaly observations, and bounded dataset comparison to the PostgreSQL desktop client. Release status and supported installers are listed on GitHub.
 
 ## What is RowBeacon?
 
@@ -26,13 +26,13 @@ The application uses React and TypeScript in a Tauri webview, with a local Rust 
 
 The following relational database engines are on our roadmap.
 
-| Database | Status |
-| --- | --- |
-| [PostgreSQL](https://www.postgresql.org/) | Supported in v0.3.0. Development and integration tests use PostgreSQL 16. |
-| [MySQL](https://www.mysql.com/) | Coming soon |
-| [MariaDB](https://mariadb.org/) | Coming soon |
-| [SQLite](https://sqlite.org/) | Coming soon |
-| [Microsoft SQL Server](https://www.microsoft.com/en-us/sql-server) | Coming soon |
+| Database                                                           | Status                                                                    |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| [PostgreSQL](https://www.postgresql.org/)                          | Supported in v0.3.0. Development and integration tests use PostgreSQL 16. |
+| [MySQL](https://www.mysql.com/)                                    | Coming soon                                                               |
+| [MariaDB](https://mariadb.org/)                                    | Coming soon                                                               |
+| [SQLite](https://sqlite.org/)                                      | Coming soon                                                               |
+| [Microsoft SQL Server](https://www.microsoft.com/en-us/sql-server) | Coming soon                                                               |
 
 MongoDB and other non-relational engines are outside the current scope.
 
@@ -50,6 +50,10 @@ See the [PostgreSQL connection guide](docs/postgresql.md), [v0.3 architecture an
 ## Investigation workspace
 
 Investigations bring together scoped record search, relationship traversal, database event timelines, query executions, bookmarks, notes and findings. See the [investigation guide](docs/investigations.md) for the synthetic scenarios and the [v0.4 development notes](docs/v0.4.0-release.md) for release verification and remaining work.
+
+## Verification workspace
+
+Define versioned read-only PostgreSQL checks, run suites, review violation keys, inspect deterministic anomaly observations, compare datasets across tables/schemas/connections or local snapshots, and link evidence to investigations without auto-verifying findings. See the [verification guide](docs/verification.md) and [v0.5.0 development notes](docs/v0.5.0-release.md).
 
 ## Our approach to UX
 
@@ -123,13 +127,13 @@ The fixture includes synthetic customers, orders, invoices, payments, transactio
 
 ## Project structure
 
-| Path | Responsibility |
-| --- | --- |
-| `src/` | React and TypeScript interface |
-| `src-tauri/src/` | Rust application backend |
-| `src-tauri/capabilities/` | Tauri permission configuration |
+| Path                        | Responsibility                                  |
+| --------------------------- | ----------------------------------------------- |
+| `src/`                      | React and TypeScript interface                  |
+| `src-tauri/src/`            | Rust application backend                        |
+| `src-tauri/capabilities/`   | Tauri permission configuration                  |
 | `src-tauri/tauri.conf.json` | Desktop application and packaging configuration |
-| `public/` | Static frontend assets |
+| `public/`                   | Static frontend assets                          |
 
 ## Roadmap
 

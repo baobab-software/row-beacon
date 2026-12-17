@@ -1,9 +1,11 @@
+pub mod anomalies;
 pub mod connections;
 pub mod export;
 pub mod investigations;
 pub mod preferences;
 pub mod query;
 pub mod startup;
+pub mod verification;
 pub mod workspaces;
 
 use crate::core::errors::AppResult;
