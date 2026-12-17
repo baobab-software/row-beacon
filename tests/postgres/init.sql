@@ -397,3 +397,16 @@ SELECT series,
 FROM generate_series(1, 40) AS series
 ON CONFLICT (id) DO NOTHING;
 GRANT SELECT ON analytics.anomaly_metrics TO rowbeacon_readonly;
+
+CREATE TABLE analytics.review_statuses (
+    id integer PRIMARY KEY,
+    precise_metric bigint NOT NULL,
+    status text NOT NULL
+);
+INSERT INTO analytics.review_statuses
+SELECT id, 18014398509481984 + id % 3,
+       CASE WHEN id=201 THEN 'expected'
+            WHEN id IN (1,2) THEN '!' || repeat('x', 4096)
+            ELSE ((id-1)/2)::text END
+FROM generate_series(1,201) AS id;
+GRANT SELECT ON analytics.review_statuses TO rowbeacon_readonly;

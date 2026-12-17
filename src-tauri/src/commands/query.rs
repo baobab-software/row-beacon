@@ -18,7 +18,7 @@ use tauri::State;
 struct Job {
     workspace: String,
     connection: Option<Arc<dyn DatabaseConnection>>,
-    cancel_requested: AtomicBool,
+    cancel_requested: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -27,6 +27,7 @@ pub struct RunningQueries(Mutex<HashMap<String, Job>>);
 pub(super) struct JobGuard<'a> {
     jobs: &'a RunningQueries,
     id: &'a str,
+    cancel_requested: Arc<AtomicBool>,
 }
 impl Drop for JobGuard<'_> {
     fn drop(&mut self) {
@@ -37,20 +38,26 @@ impl Drop for JobGuard<'_> {
 }
 
 impl JobGuard<'_> {
+    pub(super) fn cancellation_flag(&self) -> &AtomicBool {
+        &self.cancel_requested
+    }
+
     /// True when Stop was requested before the operation launched its query.
     pub(super) fn cancellation_requested(&self) -> bool {
-        self.jobs
-            .0
-            .lock()
-            .map(|jobs| {
-                jobs.get(self.id)
-                    .is_some_and(|job| job.cancel_requested.load(Ordering::SeqCst))
-            })
-            .unwrap_or(true)
+        self.cancellation_flag().load(Ordering::SeqCst)
     }
 }
 
 impl RunningQueries {
+    pub(super) fn active_ids(&self, workspace: &str) -> AppResult<Vec<String>> {
+        let jobs = self.0.lock().map_err(|_| AppError::internal())?;
+        Ok(jobs
+            .iter()
+            .filter(|(_, job)| job.workspace == workspace)
+            .map(|(id, _)| id.clone())
+            .collect())
+    }
+
     fn insert<'a>(
         &'a self,
         id: &'a str,
@@ -60,12 +67,17 @@ impl RunningQueries {
         let mut running = self.0.lock().map_err(|_| AppError::internal())?;
         match running.entry(id.to_owned()) {
             Entry::Vacant(entry) => {
+                let cancel_requested = Arc::new(AtomicBool::new(false));
                 entry.insert(Job {
                     workspace,
                     connection,
-                    cancel_requested: AtomicBool::new(false),
+                    cancel_requested: Arc::clone(&cancel_requested),
                 });
-                Ok(JobGuard { jobs: self, id })
+                Ok(JobGuard {
+                    jobs: self,
+                    id,
+                    cancel_requested,
+                })
             }
             Entry::Occupied(_) => Err(AppError::validation("This operation is already running.")),
         }

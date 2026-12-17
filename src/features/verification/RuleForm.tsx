@@ -68,6 +68,10 @@ export function RuleForm({
   const [schemas, setSchemas] = useState<string[]>([]);
   const [tables, setTables] = useState<string[]>([]);
   const [columns, setColumns] = useState<string[]>([]);
+  const [selectedColumns, setSelectedColumns] = useState({
+    column: config?.column ?? "",
+    keyColumn: config?.keyColumn ?? "",
+  });
   const connected = sessions.some(
     ({ connectionId }) => connectionId === connection,
   );
@@ -415,9 +419,20 @@ export function RuleForm({
                 {connected && columns.length ? (
                   <WorkspaceSelect
                     name={field}
-                    defaultValue={config?.[field] ?? ""}
+                    value={selectedColumns[field]}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setSelectedColumns((current) => ({
+                        ...current,
+                        [field]: value,
+                      }));
+                    }}
                   >
                     <option value="">Select column</option>
+                    {selectedColumns[field] &&
+                      !columns.includes(selectedColumns[field]) && (
+                        <option>{selectedColumns[field]}</option>
+                      )}
                     {columns.map((column) => (
                       <option key={column}>{column}</option>
                     ))}
@@ -426,7 +441,14 @@ export function RuleForm({
                   <input
                     required
                     name={field}
-                    defaultValue={config?.[field]}
+                    value={selectedColumns[field]}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setSelectedColumns((current) => ({
+                        ...current,
+                        [field]: value,
+                      }));
+                    }}
                     className={fieldControl}
                   />
                 )}

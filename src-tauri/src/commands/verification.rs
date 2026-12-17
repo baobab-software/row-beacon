@@ -148,14 +148,9 @@ pub async fn verification_run(
         suite_id.as_deref(),
     )
     .await?;
-    let result = if guard.cancellation_requested() {
-        Err(AppError::new(
-            ErrorCode::QueryCancelled,
-            "Verification cancelled.",
-        ))
-    } else {
-        connection.verify_rule(&execution_id, &rule.config).await
-    };
+    let result = connection
+        .verify_rule(&execution_id, &rule.config, guard.cancellation_flag())
+        .await;
     drop(guard);
     match result {
         Ok(data) => {
@@ -445,12 +440,52 @@ pub async fn verification_delete_snapshot(
         return Err(AppError::validation("Confirm snapshot deletion."));
     }
     let (services, workspace) = context(&state).await?;
-    sqlx::query("DELETE FROM verification_snapshots WHERE id=? AND workspace_id=?")
-        .bind(id)
-        .bind(workspace)
-        .execute(services.storage.pool())
+    let mut tx = services
+        .storage
+        .pool()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| AppError::storage())?;
+    let references: Vec<String> = sqlx::query_scalar(
+        "SELECT json_extract(spec, '$.name') FROM verification_anomalies WHERE workspace_id=?
+            AND json_extract(spec, '$.method.kind')='snapshot_change'
+            AND (?=json_extract(spec, '$.method.baselineSnapshotId')
+                OR ?=json_extract(spec, '$.method.followupSnapshotId'))
+            ORDER BY updated_at DESC, id",
+    )
+    .bind(&workspace)
+    .bind(&id)
+    .bind(&id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|_| AppError::storage())?;
+    if !references.is_empty() {
+        let names = references
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let remaining = references.len().saturating_sub(5);
+        let suffix = if remaining > 0 {
+            format!(" and {remaining} more")
+        } else {
+            String::new()
+        };
+        return Err(AppError::validation(format!(
+            "Change or delete the anomaly definitions that use this snapshot first: {names}{suffix}."
+        )));
+    }
+    let deleted = sqlx::query("DELETE FROM verification_snapshots WHERE id=? AND workspace_id=?")
+        .bind(id)
+        .bind(workspace)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| AppError::storage())?;
+    if deleted.rows_affected() != 1 {
+        return Err(AppError::validation("Snapshot is unavailable."));
+    }
+    tx.commit().await.map_err(|_| AppError::storage())?;
     Ok(())
 }
 
@@ -691,7 +726,11 @@ mod tests {
         definition.database = options.database.clone();
         let started = std::time::Instant::now();
         let result = connection
-            .verify_rule(&uuid::Uuid::new_v4().to_string(), &definition)
+            .verify_rule(
+                &uuid::Uuid::new_v4().to_string(),
+                &definition,
+                &Default::default(),
+            )
             .await
             .unwrap();
         eprintln!(
@@ -711,7 +750,11 @@ mod tests {
         };
         assert!(
             connection
-                .verify_rule(&uuid::Uuid::new_v4().to_string(), &definition)
+                .verify_rule(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &definition,
+                    &Default::default()
+                )
                 .await
                 .is_err()
         );
@@ -721,7 +764,11 @@ mod tests {
         };
         assert_eq!(
             connection
-                .verify_rule(&uuid::Uuid::new_v4().to_string(), &definition)
+                .verify_rule(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &definition,
+                    &Default::default()
+                )
                 .await
                 .unwrap()
                 .outcome,
@@ -733,7 +780,11 @@ mod tests {
         };
         assert_eq!(
             connection
-                .verify_rule(&uuid::Uuid::new_v4().to_string(), &definition)
+                .verify_rule(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &definition,
+                    &Default::default()
+                )
                 .await
                 .unwrap()
                 .violations,
@@ -755,7 +806,11 @@ mod tests {
             tolerance: "0.00".to_owned(),
         };
         let result = connection
-            .verify_rule(&uuid::Uuid::new_v4().to_string(), &definition)
+            .verify_rule(
+                &uuid::Uuid::new_v4().to_string(),
+                &definition,
+                &Default::default(),
+            )
             .await
             .unwrap();
         assert_eq!(result.violations, "1");

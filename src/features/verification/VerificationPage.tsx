@@ -51,6 +51,7 @@ export default function VerificationPage({
   const [baseline, setBaseline] = useState("");
   const [followup, setFollowup] = useState("");
   const [comparison, setComparison] = useState<Comparison>();
+  const comparisonToken = useRef(0);
   const [error, setError] = useState<string>();
   const [progress, setProgress] = useState("");
   const [notice, setNotice] = useState<string>();
@@ -80,7 +81,7 @@ export default function VerificationPage({
       verification.list(),
       verification.runs(investigationId),
       verification.suites(),
-      investigations.list(0),
+      investigations.listAll(),
     ]).then(
       ([definitions, history, groups, cases]) => {
         if (live) {
@@ -145,7 +146,13 @@ export default function VerificationPage({
       for (const id of ids) {
         if (interrupted.current) break;
         const rule = rules.find((candidate) => candidate.id === id);
-        if (!rule?.enabled || rule.archived) continue;
+        if (
+          !rule?.enabled ||
+          rule.archived ||
+          (investigationId &&
+            selectedCase?.connectionId !== rule.config.connectionId)
+        )
+          continue;
         const executionId = crypto.randomUUID();
         operation.current = executionId;
         setProgress(
@@ -562,6 +569,7 @@ export default function VerificationPage({
               <WorkspaceSelect
                 value={baseline}
                 onChange={(event) => {
+                  comparisonToken.current += 1;
                   setBaseline(event.target.value);
                   setComparison(undefined);
                 }}
@@ -581,6 +589,7 @@ export default function VerificationPage({
               <WorkspaceSelect
                 value={followup}
                 onChange={(event) => {
+                  comparisonToken.current += 1;
                   setFollowup(event.target.value);
                   setComparison(undefined);
                 }}
@@ -604,9 +613,15 @@ export default function VerificationPage({
             onClick={() => {
               setError(undefined);
               setComparison(undefined);
-              void verification
-                .compare(baseline, followup)
-                .then(setComparison, failure);
+              const token = ++comparisonToken.current;
+              void verification.compare(baseline, followup).then(
+                (result) => {
+                  if (comparisonToken.current === token) setComparison(result);
+                },
+                (error) => {
+                  if (comparisonToken.current === token) failure(error);
+                },
+              );
             }}
           >
             Compare violation keys

@@ -14,6 +14,7 @@ import { investigations, type Investigation } from "../investigations/service";
 import {
   anomalies,
   anomalyOutcomeLabel,
+  snapshotLabel,
   snapshots,
   type AnomalyDefinition,
   type AnomalyMethod,
@@ -69,6 +70,8 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
   const [progress, setProgress] = useState("");
+  const [cancellable, setCancellable] = useState(false);
+  const [linking, setLinking] = useState(false);
   const [version, update] = useState(0);
   const running = useRef(false);
   const execution = useRef<string | undefined>(undefined);
@@ -80,8 +83,10 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
   const caseCandidates = cases.filter(
     (item) =>
       item.status !== "archived" &&
-      (!current || item.connectionId === current.spec.connectionId),
+      (!current || item.connectionId === current.spec.connectionId) &&
+      (!current?.investigationId || item.id === current.investigationId),
   );
+  const eligibleCase = caseCandidates.find((item) => item.id === caseId);
 
   function failure(error: unknown) {
     setError(
@@ -94,7 +99,7 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
     void Promise.all([
       anomalies.definitions(),
       anomalies.runs(investigationId),
-      investigations.list(0),
+      investigations.listAll(),
       snapshots.list(),
     ]).then(
       ([definitions, runs, cases, items]) => {
@@ -157,7 +162,9 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
     setError(undefined);
     setNotice(undefined);
     const id = crypto.randomUUID();
-    execution.current = id;
+    const live = definition.spec.method.kind !== "snapshot_change";
+    execution.current = live ? id : undefined;
+    setCancellable(live);
     setProgress(`Running ${definition.spec.name}…`);
     try {
       if (
@@ -183,14 +190,16 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
     } finally {
       running.current = false;
       execution.current = undefined;
+      setCancellable(false);
       setProgress("");
     }
   }
 
   async function link(createObservation: boolean) {
-    if (!current || !caseId) return;
+    if (!current || !eligibleCase || linking) return;
+    setLinking(true);
     try {
-      await anomalies.link(current.id, caseId, createObservation);
+      await anomalies.link(current.id, eligibleCase.id, createObservation);
       setNotice(
         createObservation
           ? "Created an observation with the anomaly run reference."
@@ -199,6 +208,8 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
       update((value) => value + 1);
     } catch (error) {
       failure(error);
+    } finally {
+      setLinking(false);
     }
   }
 
@@ -228,16 +239,19 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
             <span role="status" className="text-sm">
               {progress}
             </span>
-            <button
-              type="button"
-              className={secondaryButton}
-              onClick={() => {
-                if (execution.current)
-                  void databaseService.stop(execution.current).catch(failure);
-              }}
-            >
-              Cancel
-            </button>
+            {cancellable && (
+              <button
+                type="button"
+                className={secondaryButton}
+                onClick={() => {
+                  interrupted.current = true;
+                  if (execution.current)
+                    void databaseService.stop(execution.current).catch(failure);
+                }}
+              >
+                Cancel
+              </button>
+            )}
           </>
         )}
       </div>
@@ -388,7 +402,7 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
               )}
               <Field label="Investigation">
                 <WorkspaceSelect
-                  value={caseId}
+                  value={eligibleCase?.id ?? ""}
                   onChange={(event) => setCaseId(event.target.value)}
                 >
                   <option value="">Choose an investigation</option>
@@ -402,7 +416,7 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  disabled={!caseId}
+                  disabled={!eligibleCase || linking}
                   className={secondaryButton}
                   onClick={() => void link(false)}
                 >
@@ -411,7 +425,9 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
                 <button
                   type="button"
                   disabled={
-                    !caseId || current.result.outcome !== "observations"
+                    !eligibleCase ||
+                    linking ||
+                    current.result.outcome !== "observations"
                   }
                   className={secondaryButton}
                   onClick={() => void link(true)}
@@ -526,6 +542,10 @@ function AnomalyForm({
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const method = spec?.method;
+  const [expectedStatuses, setExpectedStatuses] = useState(
+    method?.kind === "status_distribution" ? method.expected : [""],
+  );
+  const [minimumSample, setMinimumSample] = useState(spec?.minimumSample ?? 10);
   const [baselineSnapshotId, setBaselineSnapshotId] = useState(
     method?.kind === "snapshot_change" ? method.baselineSnapshotId : "",
   );
@@ -539,11 +559,11 @@ function AnomalyForm({
       (!schema || item.source.schema === schema) &&
       (!table || item.source.table === table),
   );
-  const selectedBaseline = availableSnapshots.some(
+  const baseline = availableSnapshots.find(
     (item) => item.id === baselineSnapshotId,
-  )
-    ? baselineSnapshotId
-    : "";
+  );
+  const selectedBaseline = baseline?.id ?? "";
+  const snapshotSampleLimit = baseline?.source.keyFilter != null ? 1 : 100;
   const selectedFollowup = availableSnapshots.some(
     (item) => item.id === followupSnapshotId,
   )
@@ -587,10 +607,7 @@ function AnomalyForm({
             case "status_distribution":
               method = {
                 kind: methodKind,
-                expected: value("expected")
-                  .split(/[\n,]/)
-                  .map((item) => item.trim())
-                  .filter(Boolean),
+                expected: expectedStatuses,
                 minimumSharePercent: value("minimumSharePercent") || null,
               };
               break;
@@ -709,14 +726,16 @@ function AnomalyForm({
               className={fieldControl}
             />
           </Field>
-          <Field label="Matching key column">
-            <input
-              required={methodKind !== "row_count"}
-              name="keyColumn"
-              defaultValue={spec?.keyColumn ?? ""}
-              className={fieldControl}
-            />
-          </Field>
+          {methodKind !== "snapshot_change" && (
+            <Field label="Matching key column">
+              <input
+                required={methodKind !== "row_count"}
+                name="keyColumn"
+                defaultValue={spec?.keyColumn ?? ""}
+                className={fieldControl}
+              />
+            </Field>
+          )}
         </div>
         <Field label="Detection method">
           <WorkspaceSelect
@@ -821,18 +840,53 @@ function AnomalyForm({
         )}
         {methodKind === "status_distribution" && (
           <>
-            <Field label="Expected statuses, separated by commas">
-              <textarea
-                required
-                name="expected"
-                className={`min-h-15 p-2 ${fieldControl}`}
-                defaultValue={
-                  method?.kind === "status_distribution"
-                    ? method.expected.join(", ")
-                    : ""
+            <fieldset className="grid gap-2">
+              <legend className="mb-2 text-sm">Expected statuses</legend>
+              {expectedStatuses.map((status, index) => (
+                <div className="flex items-end gap-2" key={index}>
+                  <Field label={`Status ${index + 1}`}>
+                    <textarea
+                      required
+                      rows={1}
+                      value={status}
+                      className={fieldControl}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setExpectedStatuses((current) =>
+                          current.map((item, position) =>
+                            position === index ? value : item,
+                          ),
+                        );
+                      }}
+                    />
+                  </Field>
+                  {expectedStatuses.length > 1 && (
+                    <button
+                      type="button"
+                      className={secondaryButton}
+                      aria-label={`Remove status ${index + 1}`}
+                      onClick={() =>
+                        setExpectedStatuses((current) =>
+                          current.filter((_, position) => position !== index),
+                        )
+                      }
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              ))}
+              <button
+                type="button"
+                className={`w-fit ${secondaryButton}`}
+                disabled={expectedStatuses.length >= 40}
+                onClick={() =>
+                  setExpectedStatuses((current) => [...current, ""])
                 }
-              />
-            </Field>
+              >
+                Add status
+              </button>
+            </fieldset>
             <Field label="Minimum share for each status, percent (optional)">
               <input
                 name="minimumSharePercent"
@@ -853,14 +907,20 @@ function AnomalyForm({
                 <WorkspaceSelect
                   name="baselineSnapshotId"
                   value={selectedBaseline}
-                  onChange={(event) =>
-                    setBaselineSnapshotId(event.target.value)
-                  }
+                  onChange={(event) => {
+                    const id = event.target.value;
+                    setBaselineSnapshotId(id);
+                    if (
+                      availableSnapshots.find((item) => item.id === id)?.source
+                        .keyFilter != null
+                    )
+                      setMinimumSample(1);
+                  }}
                 >
                   <option value="">Choose a snapshot</option>
                   {availableSnapshots.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {item.source.name}
+                      {snapshotLabel(item)}
                     </option>
                   ))}
                 </WorkspaceSelect>
@@ -876,7 +936,7 @@ function AnomalyForm({
                   <option value="">Choose a snapshot</option>
                   {availableSnapshots.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {item.source.name}
+                      {snapshotLabel(item)}
                     </option>
                   ))}
                 </WorkspaceSelect>
@@ -926,9 +986,13 @@ function AnomalyForm({
           <input
             required
             type="number"
-            min={1}
+            min={methodKind === "snapshot_change" ? 0 : 1}
+            max={
+              methodKind === "snapshot_change" ? snapshotSampleLimit : undefined
+            }
             name="minimumSample"
-            defaultValue={spec?.minimumSample ?? 10}
+            value={minimumSample}
+            onChange={(event) => setMinimumSample(Number(event.target.value))}
             className={fieldControl}
           />
         </Field>

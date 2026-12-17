@@ -59,6 +59,7 @@ pub trait DatabaseConnection: Send + Sync {
         &self,
         id: &str,
         config: &crate::features::verification::Config,
+        _cancel_requested: &std::sync::atomic::AtomicBool,
     ) -> AppResult<crate::features::verification::Outcome>;
     async fn comparison_rows(
         &self,
@@ -68,6 +69,7 @@ pub trait DatabaseConnection: Send + Sync {
         &self,
         id: &str,
         spec: &crate::features::anomalies::AnomalySpec,
+        _cancel_requested: &std::sync::atomic::AtomicBool,
     ) -> AppResult<crate::features::anomalies::AnomalyOutcome>;
     async fn check_investigation_role(&self) -> AppResult<()>;
     async fn execute_investigation(&self, request: QueryRequest) -> AppResult<QueryResult>;

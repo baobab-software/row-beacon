@@ -27,7 +27,7 @@ Results separate PostgreSQL execution errors, cancellations, and business rule o
 
 Use **Verification** from an investigation to run checks against its associated connection and review linked results. **Create observation** records the run and its original rule version as evidence, and creates an unverified finding with status `observation`. Use **Compare runs** to compare complete violation-key sets from the same rule version. Missing keys in a follow-up can include deleted records. The result describes the observed scope at each run.
 
-Suites run the current versions of enabled rules sequentially and retain per-rule results. Deleting a linked or historical rule requires archiving it first so earlier run provenance remains intact. Unlinked, finished runs can be deleted; stale running executions are marked failed after restart recovery.
+Suites run the current versions of enabled rules sequentially and retain per-rule results. Archive rules to retire them while preserving suite membership and run history. Rules can be deleted once they have no suite membership or run history. Unlinked, finished runs can be deleted; stale running executions are marked failed after restart recovery.
 
 ## Anomaly detection
 

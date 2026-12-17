@@ -171,6 +171,10 @@ export interface SnapshotSummary {
   capturedAt: string;
   bytes: number;
 }
+export function snapshotLabel(item: SnapshotSummary) {
+  return `${item.source.name} · ${item.source.schema}.${item.source.table} · ${new Date(item.capturedAt).toLocaleString()} · ${item.id.slice(0, 8)}`;
+}
+
 export interface SnapshotData {
   rows: (string | null)[][];
   truncated: boolean;

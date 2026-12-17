@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
 
 pub const SAMPLE_LIMIT: usize = 50;
+pub const SNAPSHOT_ROW_LIMIT: usize = 100;
+pub(super) const RESULT_BYTE_LIMIT: usize = 65_536;
 pub const TIMEOUT_MS: u32 = 15_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -361,14 +363,21 @@ pub async fn save(
 }
 
 pub async fn delete_rule(pool: &SqlitePool, workspace: &str, id: &str) -> AppResult<()> {
-    // Archived rules preserve their runs and versioned configurations.
-    let deleted = sqlx::query("DELETE FROM verification_rules WHERE id=? AND workspace_id=?")
-        .bind(id)
-        .bind(workspace)
-        .execute(pool)
-        .await;
+    let deleted = sqlx::query(
+        "DELETE FROM verification_rules WHERE id=? AND workspace_id=? AND NOT EXISTS (
+            SELECT 1 FROM verification_suites s, json_each(s.rule_ids) member
+            WHERE s.workspace_id=verification_rules.workspace_id AND member.value=verification_rules.id
+        )",
+    )
+    .bind(id)
+    .bind(workspace)
+    .execute(pool)
+    .await;
     match deleted {
-        Ok(_) => Ok(()),
+        Ok(deleted) if deleted.rows_affected() == 1 => Ok(()),
+        Ok(_) => Err(AppError::validation(
+            "Rule is unavailable or belongs to a suite. Archive it or remove it from the suite first.",
+        )),
         Err(sqlx::Error::Database(error)) if error.is_foreign_key_violation() => Err(
             AppError::validation("Archive this rule to retain its verification history."),
         ),
@@ -517,9 +526,20 @@ pub async fn finish(
     error: Option<&str>,
 ) -> AppResult<()> {
     let result = result
-        .map(serde_json::to_string)
-        .transpose()
-        .map_err(|_| AppError::storage())?;
+        .map(|result| {
+            let mut result = result.clone();
+            loop {
+                let json = serde_json::to_string(&result).map_err(|_| AppError::storage())?;
+                if json.len() <= RESULT_BYTE_LIMIT {
+                    break Ok(json);
+                }
+                if result.keys.pop().is_none() {
+                    break Err(AppError::storage());
+                }
+                result.truncated = true;
+            }
+        })
+        .transpose()?;
     sqlx::query("UPDATE verification_runs SET finished_at=?,status=?,result=?,error=? WHERE id=? AND status='running'")
         .bind(timestamp()).bind(status).bind(result).bind(error).bind(id).execute(pool).await.map_err(|_| AppError::storage())?;
     Ok(())
@@ -785,6 +805,21 @@ pub(crate) mod tests {
         let original = save(pool, workspace, None, config.clone(), true, false)
             .await
             .unwrap();
+        let unused = save(pool, workspace, None, config.clone(), true, false)
+            .await
+            .unwrap();
+        save_suite(
+            pool,
+            workspace,
+            Suite {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: "Regression suite".to_owned(),
+                rule_ids: vec![unused.id.clone()],
+            },
+        )
+        .await
+        .unwrap();
+        assert!(delete_rule(pool, workspace, &unused.id).await.is_err());
         let execution = "00000000-0000-0000-0000-000000000003";
         start(pool, workspace, &original, execution, None, None)
             .await
@@ -796,7 +831,9 @@ pub(crate) mod tests {
             Some(&Outcome {
                 evaluated: "10".to_owned(),
                 violations: "2".to_owned(),
-                keys: vec!["1".to_owned(), "2".to_owned()],
+                keys: (0..50)
+                    .map(|n| format!("{n:03}{}", "\u{1}".repeat(253)))
+                    .collect(),
                 truncated: false,
                 outcome: "failed".to_owned(),
                 elapsed_ms: 1,
@@ -825,7 +862,10 @@ pub(crate) mod tests {
         let historical = run(reopened.pool(), workspace, execution).await.unwrap();
         assert_eq!(historical.version, 1);
         assert_eq!(historical.config, config);
-        assert_eq!(historical.result.unwrap().violations, "2");
+        let result = historical.result.unwrap();
+        assert_eq!(result.violations, "2");
+        assert!(result.truncated);
+        assert!(!result.keys.is_empty());
         assert!(
             run(reopened.pool(), "other workspace", execution)
                 .await

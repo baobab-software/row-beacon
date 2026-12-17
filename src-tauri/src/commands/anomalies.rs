@@ -48,6 +48,7 @@ pub async fn anomaly_delete(
 #[tauri::command]
 pub async fn anomaly_runs(
     state: State<'_, AppState>,
+    jobs: State<'_, RunningQueries>,
     investigation_id: Option<String>,
     before_started_at: Option<String>,
     before_id: Option<String>,
@@ -63,6 +64,7 @@ pub async fn anomaly_runs(
         &workspace,
         investigation_id.as_deref(),
         before,
+        &jobs.active_ids(&workspace)?,
     )
     .await
 }
@@ -82,6 +84,7 @@ pub async fn anomaly_run(
     let pool = services.storage.pool();
     let definition = anomalies::definition(pool, &workspace, &anomaly_id).await?;
     let spec = definition.spec.clone();
+    let guard = jobs.register_pending(&execution_id, workspace.clone())?;
     let is_local_snapshot = matches!(spec.method, anomalies::AnomalyMethod::SnapshotChange { .. });
     if is_local_snapshot {
         anomalies::start_run(
@@ -93,8 +96,6 @@ pub async fn anomaly_run(
             investigation_id.as_deref(),
         )
         .await?;
-        let started = std::time::Instant::now();
-        let _ = started;
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(20),
             anomalies::detect_snapshot_change(pool, &workspace, &spec),
@@ -122,7 +123,6 @@ pub async fn anomaly_run(
         }
         return anomalies::run(pool, &workspace, &execution_id).await;
     }
-    let guard = jobs.register_pending(&execution_id, workspace.clone())?;
     let connection = services
         .connections
         .live_connection(&workspace, &spec.connection_id)
@@ -137,15 +137,9 @@ pub async fn anomaly_run(
         investigation_id.as_deref(),
     )
     .await?;
-    let result = if guard.cancellation_requested() {
-        Err(AppError::new(
-            ErrorCode::QueryCancelled,
-            "Anomaly detection cancelled.",
-        ))
-    } else {
-        connection.detect_anomalies(&execution_id, &spec).await
-    };
-    drop(guard);
+    let result = connection
+        .detect_anomalies(&execution_id, &spec, guard.cancellation_flag())
+        .await;
     match result {
         Ok(outcome) => {
             anomalies::finish_run(pool, &execution_id, "completed", Some(&outcome), None).await?
@@ -241,7 +235,11 @@ mod tests {
             threshold: "500000".to_owned(),
         };
         let outcome = connection
-            .detect_anomalies(&uuid::Uuid::new_v4().to_string(), &definition)
+            .detect_anomalies(
+                &uuid::Uuid::new_v4().to_string(),
+                &definition,
+                &Default::default(),
+            )
             .await
             .unwrap();
         assert_eq!(outcome.outcome, "no_observations");
@@ -254,7 +252,11 @@ mod tests {
             threshold: "-1".to_owned(),
         };
         let outcome = connection
-            .detect_anomalies(&uuid::Uuid::new_v4().to_string(), &definition)
+            .detect_anomalies(
+                &uuid::Uuid::new_v4().to_string(),
+                &definition,
+                &Default::default(),
+            )
             .await
             .unwrap();
         assert_eq!(outcome.outcome, "observations");
@@ -289,7 +291,11 @@ mod tests {
         definition.table = "verification_payments".to_owned();
         definition.minimum_sample = 3;
         let outcome = connection
-            .detect_anomalies(&uuid::Uuid::new_v4().to_string(), &definition)
+            .detect_anomalies(
+                &uuid::Uuid::new_v4().to_string(),
+                &definition,
+                &Default::default(),
+            )
             .await
             .unwrap();
         assert_eq!(outcome.outcome, "observations");
@@ -306,7 +312,11 @@ mod tests {
         };
         assert!(
             connection
-                .detect_anomalies(&uuid::Uuid::new_v4().to_string(), &definition)
+                .detect_anomalies(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &definition,
+                    &Default::default()
+                )
                 .await
                 .is_err()
         );
@@ -319,7 +329,11 @@ mod tests {
         };
         definition.minimum_sample = 20;
         let outcome = connection
-            .detect_anomalies(&uuid::Uuid::new_v4().to_string(), &definition)
+            .detect_anomalies(
+                &uuid::Uuid::new_v4().to_string(),
+                &definition,
+                &Default::default(),
+            )
             .await
             .unwrap();
         assert!(matches!(
@@ -359,7 +373,11 @@ mod tests {
             maximum: None,
         };
         let outcome = connection
-            .detect_anomalies(&uuid::Uuid::new_v4().to_string(), &definition)
+            .detect_anomalies(
+                &uuid::Uuid::new_v4().to_string(),
+                &definition,
+                &Default::default(),
+            )
             .await
             .unwrap();
         assert_eq!(outcome.outcome, "observations");
@@ -372,7 +390,11 @@ mod tests {
         };
         definition.minimum_sample = 500;
         let outcome = connection
-            .detect_anomalies(&uuid::Uuid::new_v4().to_string(), &definition)
+            .detect_anomalies(
+                &uuid::Uuid::new_v4().to_string(),
+                &definition,
+                &Default::default(),
+            )
             .await
             .unwrap();
         assert_eq!(outcome.outcome, "inconclusive");
@@ -537,7 +559,11 @@ mod tests {
                 threshold: threshold.to_owned(),
             };
             let outcome = connection
-                .detect_anomalies(&uuid::Uuid::new_v4().to_string(), &definition)
+                .detect_anomalies(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &definition,
+                    &Default::default(),
+                )
                 .await
                 .unwrap();
             assert_eq!(outcome.outcome, "observations");
@@ -564,12 +590,90 @@ mod tests {
 
             definition.column = Some("constant_metric".to_owned());
             let outcome = connection
-                .detect_anomalies(&uuid::Uuid::new_v4().to_string(), &definition)
+                .detect_anomalies(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &definition,
+                    &Default::default(),
+                )
                 .await
                 .unwrap();
             assert_eq!(outcome.outcome, "inconclusive");
             assert!(outcome.observations.is_empty());
             assert!(outcome.note.as_deref().unwrap().contains("zero"));
+        }
+    }
+
+    #[tokio::test]
+    async fn postgres_keeps_full_counts_and_limits_diagnostic_samples() {
+        let Some((connection, database)) = readonly_connection().await else {
+            return;
+        };
+        let mut definition = spec();
+        definition.database = database;
+        definition.schema = "analytics".to_owned();
+        definition.table = "review_statuses".to_owned();
+        definition.column = Some("status".to_owned());
+        definition.key_column = Some("id".to_owned());
+        let cancelled = connection
+            .detect_anomalies(
+                &uuid::Uuid::new_v4().to_string(),
+                &definition,
+                &std::sync::atomic::AtomicBool::new(true),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(cancelled.code, ErrorCode::QueryCancelled);
+        for minimum_share_percent in [Some("0.4".to_owned()), None] {
+            definition.method = AnomalyMethod::StatusDistribution {
+                expected: vec!["expected".to_owned()],
+                minimum_share_percent,
+            };
+            let result = connection
+                .detect_anomalies(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &definition,
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.evaluated, 201);
+            assert_eq!(result.total_anomalies, 100);
+            assert_eq!(result.observations.len(), 50);
+            assert!(result.observations[0].observed.contains("(truncated)"));
+        }
+        definition.column = Some("id".to_owned());
+        definition.method = AnomalyMethod::Threshold {
+            operator: ThresholdOperator::GreaterThan,
+            threshold: "150".to_owned(),
+        };
+        let result = connection
+            .detect_anomalies(
+                &uuid::Uuid::new_v4().to_string(),
+                &definition,
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.total_anomalies, 51);
+        assert_eq!(result.observations.len(), 50);
+        assert!(result.truncated);
+
+        definition.column = Some("precise_metric".to_owned());
+        for statistic in [OutlierStatistic::Iqr, OutlierStatistic::Mad] {
+            definition.method = AnomalyMethod::NumericOutlier {
+                statistic,
+                threshold: "1.5".to_owned(),
+            };
+            let result = connection
+                .detect_anomalies(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &definition,
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.evaluated, 201);
+            assert_eq!(result.outcome, "no_observations");
         }
     }
 
@@ -590,7 +694,11 @@ mod tests {
         definition.table = "missing_table".to_owned();
         assert!(
             connection
-                .detect_anomalies(&uuid::Uuid::new_v4().to_string(), &definition)
+                .detect_anomalies(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &definition,
+                    &Default::default()
+                )
                 .await
                 .is_err()
         );
@@ -598,14 +706,22 @@ mod tests {
         definition.column = Some("missing_column".to_owned());
         assert!(
             connection
-                .detect_anomalies(&uuid::Uuid::new_v4().to_string(), &definition)
+                .detect_anomalies(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &definition,
+                    &Default::default()
+                )
                 .await
                 .is_err()
         );
         definition.column = Some("status".to_owned());
         assert!(
             connection
-                .detect_anomalies(&uuid::Uuid::new_v4().to_string(), &definition)
+                .detect_anomalies(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &definition,
+                    &Default::default()
+                )
                 .await
                 .is_err()
         );
@@ -615,7 +731,11 @@ mod tests {
         definition.key_column = Some("id".to_owned());
         assert!(
             connection
-                .detect_anomalies(&uuid::Uuid::new_v4().to_string(), &definition)
+                .detect_anomalies(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &definition,
+                    &Default::default()
+                )
                 .await
                 .is_err()
         );
@@ -635,7 +755,11 @@ mod tests {
         definition.table = "anomaly_metrics".to_owned();
         definition.column = Some("metric".to_owned());
         let error = writable
-            .detect_anomalies(&uuid::Uuid::new_v4().to_string(), &definition)
+            .detect_anomalies(
+                &uuid::Uuid::new_v4().to_string(),
+                &definition,
+                &Default::default(),
+            )
             .await
             .unwrap_err();
         assert!(error.message.contains("read-only"));

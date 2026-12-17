@@ -9,6 +9,7 @@
 use crate::core::errors::{AppError, AppResult};
 use crate::database::query::validate_identifier;
 use crate::features::query_library::timestamp;
+use crate::features::verification::{RESULT_BYTE_LIMIT, SNAPSHOT_ROW_LIMIT, SnapshotSpec};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
 use std::collections::{BTreeMap, BTreeSet};
@@ -224,7 +225,11 @@ pub fn validate(spec: &AnomalySpec) -> AppResult<()> {
             maximum_changed_percent,
             ..
         } => {
-            required_identifier(&spec.key_column, "a key column")?;
+            if spec.minimum_sample > SNAPSHOT_ROW_LIMIT as u32 {
+                return Err(AppError::validation(
+                    "Snapshot changes can evaluate at most 100 baseline records.",
+                ));
+            }
             if uuid::Uuid::parse_str(baseline_snapshot_id).is_err()
                 || uuid::Uuid::parse_str(followup_snapshot_id).is_err()
                 || baseline_snapshot_id == followup_snapshot_id
@@ -365,6 +370,27 @@ pub async fn save_definition(
             "Choose a read-only PostgreSQL profile in this workspace.",
         ));
     }
+    if let AnomalyMethod::SnapshotChange {
+        baseline_snapshot_id,
+        followup_snapshot_id,
+        ..
+    } = &spec.method
+    {
+        let mut sources = Vec::new();
+        for id in [baseline_snapshot_id, followup_snapshot_id] {
+            let source: String = sqlx::query_scalar(
+                "SELECT source FROM verification_snapshots WHERE workspace_id=? AND id=?",
+            )
+            .bind(workspace)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|_| AppError::storage())?
+            .ok_or_else(|| AppError::validation("Snapshot is unavailable."))?;
+            sources.push(serde_json::from_str(&source).map_err(|_| AppError::storage())?);
+        }
+        validate_snapshot_sources(&spec, &sources[0], &sources[1])?;
+    }
     let now = timestamp();
     let id = if let Some(id) = id {
         let updated = sqlx::query(
@@ -461,13 +487,16 @@ pub async fn runs(
     workspace: &str,
     investigation: Option<&str>,
     before: Option<(&str, &str)>,
+    active: &[String],
 ) -> AppResult<Vec<AnomalyRun>> {
     let cutoff = (chrono::Utc::now() - chrono::Duration::minutes(STALE_RUN_MINUTES))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sqlx::query("UPDATE verification_anomaly_runs SET status='failed',finished_at=?,error='Anomaly run ended without a completed result.' WHERE workspace_id=? AND status='running' AND started_at < ?")
+    let active = serde_json::to_string(active).map_err(|_| AppError::storage())?;
+    sqlx::query("UPDATE verification_anomaly_runs SET status='failed',finished_at=?,error='Anomaly run ended without a completed result.' WHERE workspace_id=? AND status='running' AND started_at < ? AND id NOT IN (SELECT value FROM json_each(?))")
         .bind(timestamp())
         .bind(workspace)
         .bind(cutoff)
+        .bind(active)
         .execute(pool)
         .await
         .map_err(|_| AppError::storage())?;
@@ -566,19 +595,52 @@ pub async fn finish_run(
     error: Option<&str>,
 ) -> AppResult<()> {
     let result = result
-        .map(serde_json::to_string)
-        .transpose()
-        .map_err(|_| AppError::storage())?;
-    sqlx::query("UPDATE verification_anomaly_runs SET finished_at=?,status=?,result=?,error=? WHERE id=? AND status='running'")
-        .bind(timestamp())
-        .bind(status)
-        .bind(result)
-        .bind(error)
-        .bind(id)
-        .execute(pool)
-        .await
-        .map_err(|_| AppError::storage())?;
-    Ok(())
+        .map(|outcome| {
+            let mut outcome = outcome.clone();
+            if let Some(note) = &mut outcome.note
+                && let Some((boundary, _)) = note.char_indices().nth(1024)
+            {
+                note.truncate(boundary);
+                note.push('…');
+                outcome.truncated = true;
+            }
+            loop {
+                let json = serde_json::to_string(&outcome).map_err(|_| AppError::storage())?;
+                if json.len() <= RESULT_BYTE_LIMIT {
+                    break Ok(json);
+                }
+                if outcome.observations.pop().is_none() {
+                    break Err(AppError::storage());
+                }
+                outcome.truncated = true;
+            }
+        })
+        .transpose()?;
+    let finished_at = timestamp();
+    for attempt in 0..3 {
+        let updated = sqlx::query("UPDATE verification_anomaly_runs SET finished_at=?,status=?,result=?,error=? WHERE id=? AND status='running'")
+            .bind(&finished_at)
+            .bind(status)
+            .bind(&result)
+            .bind(error)
+            .bind(id)
+            .execute(pool)
+            .await;
+        match updated {
+            Ok(rows) if rows.rows_affected() == 1 => return Ok(()),
+            Err(sqlx::Error::Database(error))
+                if attempt < 2
+                    && error
+                        .code()
+                        .and_then(|code| code.parse::<i32>().ok())
+                        .is_some_and(|code| matches!(code & 0xff, 5 | 6)) =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(100 << attempt)).await;
+            }
+            _ => return Err(AppError::storage()),
+        }
+    }
+    Err(AppError::storage())
 }
 
 pub async fn delete_run(pool: &SqlitePool, workspace: &str, id: &str) -> AppResult<()> {
@@ -652,6 +714,16 @@ pub async fn link_run(
         ));
     }
     if create_observation {
+        let claimed = sqlx::query("UPDATE verification_anomaly_runs SET observation_investigation_id=? WHERE id=? AND observation_investigation_id IS NOT ?")
+            .bind(investigation_id)
+            .bind(&run.id)
+            .bind(investigation_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| AppError::storage())?;
+        if claimed.rows_affected() == 0 {
+            return Ok(());
+        }
         let sample = result
             .observations
             .first()
@@ -707,6 +779,43 @@ pub async fn link_run(
     Ok(())
 }
 
+fn validate_snapshot_sources(
+    spec: &AnomalySpec,
+    old: &SnapshotSpec,
+    new: &SnapshotSpec,
+) -> AppResult<()> {
+    if [old, new].iter().any(|source| {
+        source.connection_id != spec.connection_id
+            || source.database != spec.database
+            || source.schema != spec.schema
+            || source.table != spec.table
+    }) || spec
+        .key_column
+        .as_ref()
+        .is_some_and(|key| key != &old.key_column)
+    {
+        return Err(AppError::validation(
+            "Snapshots must use the same source connection, database, schema and table as the anomaly definition.",
+        ));
+    }
+    if old.key_column != new.key_column || old.key_filter != new.key_filter {
+        return Err(AppError::validation(
+            "Snapshots must share the same key column and record key filter.",
+        ));
+    }
+    let max_sample = if old.key_filter.is_some() {
+        1
+    } else {
+        SNAPSHOT_ROW_LIMIT as u32
+    };
+    if spec.minimum_sample > max_sample {
+        return Err(AppError::validation(format!(
+            "This snapshot selection can evaluate at most {max_sample} baseline records."
+        )));
+    }
+    Ok(())
+}
+
 /// Executes change detection between two complete local snapshots.
 pub async fn detect_snapshot_change(
     pool: &SqlitePool,
@@ -734,31 +843,7 @@ pub async fn detect_snapshot_change(
             "Compare complete snapshots only; capture a narrower selection.",
         ));
     }
-    if old_spec.connection_id != spec.connection_id
-        || old_spec.database != spec.database
-        || old_spec.schema != spec.schema
-        || old_spec.table != spec.table
-        || new_spec.connection_id != spec.connection_id
-        || new_spec.database != spec.database
-        || new_spec.schema != spec.schema
-        || new_spec.table != spec.table
-        || spec.key_column.as_deref() != Some(old_spec.key_column.as_str())
-    {
-        return Err(AppError::validation(
-            "Snapshots must use the same source connection, database, schema, table and key as the anomaly definition.",
-        ));
-    }
-    if old_spec.connection_id != new_spec.connection_id
-        || old_spec.database != new_spec.database
-        || old_spec.schema != new_spec.schema
-        || old_spec.table != new_spec.table
-        || old_spec.key_column != new_spec.key_column
-        || old_spec.key_filter != new_spec.key_filter
-    {
-        return Err(AppError::validation(
-            "Snapshots must share the same source, key column and record key filter.",
-        ));
-    }
+    validate_snapshot_sources(spec, &old_spec, &new_spec)?;
     if old_spec.columns != new_spec.columns {
         return Err(AppError::validation(
             "Snapshots must capture matching ordered columns.",
@@ -853,16 +938,27 @@ pub async fn detect_snapshot_change(
     }
     changes.sort_by(|left, right| left.0.cmp(&right.0));
     let changed_records = changes.len() as i64;
-    let percent = if evaluated > 0 {
-        changed_records as f64 * 100.0 / evaluated as f64
-    } else {
-        0.0
-    };
+    let percent = (evaluated > 0).then(|| changed_records as f64 * 100.0 / evaluated as f64);
     let percent_limit = maximum_changed_percent
         .as_deref()
         .map(|value| value.parse::<f64>().unwrap_or(f64::MAX));
     let exceeds_records = changed_records > i64::from(*maximum_changed_records);
-    let exceeds_percent = percent_limit.is_some_and(|limit| percent > limit);
+    if !exceeds_records && percent.is_none() && percent_limit.is_some() {
+        return Ok(AnomalyOutcome::inconclusive(
+            evaluated,
+            format!(
+                "Observed {changed_records} changed records. A percentage cannot be calculated for an empty baseline."
+            ),
+            started.elapsed().as_millis() as u64,
+        ));
+    }
+    let exceeds_percent = percent
+        .zip(percent_limit)
+        .is_some_and(|(percent, limit)| percent > limit);
+    let observed_change = match percent {
+        Some(percent) => format!("{changed_records} changed records ({percent:.2}% of baseline)"),
+        None => format!("{changed_records} changed records"),
+    };
     let expected = match percent_limit {
         Some(limit) => {
             format!("At most {maximum_changed_records} changed records and {limit}% changed")
@@ -877,7 +973,7 @@ pub async fn detect_snapshot_change(
             observations: Vec::new(),
             truncated: false,
             note: Some(format!(
-                "Observed {changed_records} changed records ({percent:.2}% of baseline) within the configured threshold."
+                "Observed {observed_change} within the configured threshold."
             )),
             elapsed_ms: started.elapsed().as_millis() as u64,
             limits: AnomalyOutcome::limits(),
@@ -891,7 +987,7 @@ pub async fn detect_snapshot_change(
             Change::Added => AnomalyObservation {
                 method: "snapshot_change".to_owned(),
                 reason: format!(
-                    "Record added since baseline; changed records ({changed_records}, {percent:.2}%) exceed the configured threshold."
+                    "Record added since baseline; {observed_change} exceed the configured threshold."
                 ),
                 observed: "present in follow-up".to_owned(),
                 expected: expected.clone(),
@@ -901,7 +997,7 @@ pub async fn detect_snapshot_change(
             Change::Missing => AnomalyObservation {
                 method: "snapshot_change".to_owned(),
                 reason: format!(
-                    "Record missing since baseline; changed records ({changed_records}, {percent:.2}%) exceed the configured threshold."
+                    "Record missing since baseline; {observed_change} exceed the configured threshold."
                 ),
                 observed: "absent in follow-up".to_owned(),
                 expected: expected.clone(),
@@ -923,7 +1019,7 @@ pub async fn detect_snapshot_change(
                 AnomalyObservation {
                     method: "snapshot_change".to_owned(),
                     reason: format!(
-                        "Record values changed since baseline; changed records ({changed_records}, {percent:.2}%) exceed the configured threshold."
+                        "Record values changed since baseline; {observed_change} exceed the configured threshold."
                     ),
                     observed,
                     expected: expected.clone(),
@@ -942,7 +1038,7 @@ pub async fn detect_snapshot_change(
         observations,
         truncated,
         note: Some(format!(
-            "Changed records ({changed_records}, {percent:.2}% of baseline) exceeded the configured threshold."
+            "Observed {observed_change}, exceeding the configured threshold."
         )),
         elapsed_ms: started.elapsed().as_millis() as u64,
         limits: AnomalyOutcome::limits(),
@@ -1024,6 +1120,15 @@ pub(crate) mod tests {
         .execute(pool)
         .await
         .unwrap();
+        let mut large = definition.clone();
+        large.method = AnomalyMethod::StatusDistribution {
+            expected: (0..40)
+                .map(|n| format!("{n:02}{}", "\u{1}".repeat(254)))
+                .collect(),
+            minimum_share_percent: None,
+        };
+        let large = save_definition(pool, workspace, None, large).await.unwrap();
+        delete_definition(pool, workspace, &large.id).await.unwrap();
         let saved = save_definition(pool, workspace, None, definition.clone())
             .await
             .unwrap();
@@ -1060,7 +1165,9 @@ pub(crate) mod tests {
             .unwrap();
         storage.close().await;
         let reopened = crate::storage::Storage::open(&path).await.unwrap();
-        let runs = runs(reopened.pool(), workspace, None, None).await.unwrap();
+        let runs = runs(reopened.pool(), workspace, None, None, &[])
+            .await
+            .unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].spec, definition);
         assert_eq!(runs[0].result.as_ref().unwrap().observations.len(), 1);
@@ -1143,6 +1250,12 @@ pub(crate) mod tests {
             limits: AnomalyOutcome::limits(),
         };
         finish_run(pool, execution, "completed", Some(&outcome), None)
+            .await
+            .unwrap();
+        link_run(pool, workspace, execution, case, false)
+            .await
+            .unwrap();
+        link_run(pool, workspace, execution, case, true)
             .await
             .unwrap();
         link_run(pool, workspace, execution, case, true)

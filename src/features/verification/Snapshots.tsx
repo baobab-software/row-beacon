@@ -11,6 +11,7 @@ import {
 import { useDatabaseWorkspace } from "../database/context";
 import { databaseService, operationMessage } from "../database/service";
 import {
+  snapshotLabel,
   snapshots,
   type DatasetDifference,
   type SnapshotData,
@@ -30,6 +31,7 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
   const [followup, setFollowup] = useState("");
   const [difference, setDifference] = useState<DatasetDifference>();
   const comparisonToken = useRef(0);
+  const inspectionToken = useRef(0);
   const [view, setView] = useState<{
     item: SnapshotSummary;
     data: SnapshotData;
@@ -101,11 +103,18 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
             <button
               type="button"
               className={secondaryButton}
-              onClick={() =>
-                void snapshots
-                  .data(item.id)
-                  .then((data) => setView({ item, data }), failure)
-              }
+              onClick={() => {
+                const token = ++inspectionToken.current;
+                void snapshots.data(item.id).then(
+                  (data) => {
+                    if (inspectionToken.current === token)
+                      setView({ item, data });
+                  },
+                  (error) => {
+                    if (inspectionToken.current === token) failure(error);
+                  },
+                );
+              }}
             >
               Inspect
             </button>
@@ -132,7 +141,7 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
             <option value="">Choose a snapshot</option>
             {items.map((item) => (
               <option value={item.id} key={item.id}>
-                {item.source.name}
+                {snapshotLabel(item)}
               </option>
             ))}
           </WorkspaceSelect>
@@ -151,7 +160,7 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
               .filter((item) => item.id !== baseline)
               .map((item) => (
                 <option value={item.id} key={item.id}>
-                  {item.source.name}
+                  {snapshotLabel(item)}
                 </option>
               ))}
           </WorkspaceSelect>
@@ -234,7 +243,9 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
                     schema: value("schema"),
                     table: value("table"),
                     keyColumn: value("key"),
-                    keyFilter: value("keyFilter") || undefined,
+                    keyFilter: fields.has("filterByKey")
+                      ? String(fields.get("keyFilter") ?? "")
+                      : undefined,
                     columns: value("columns")
                       .split(",")
                       .map((column) => column.trim())
@@ -303,7 +314,11 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
             <Field label="Primary or unique key">
               <input required name="key" className={fieldControl} />
             </Field>
-            <Field label="Record key to capture (optional)">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" name="filterByKey" />
+              Capture only the specified record key
+            </label>
+            <Field label="Exact record key">
               <input
                 name="keyFilter"
                 maxLength={1024}
@@ -335,7 +350,10 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
       {view && (
         <WorkspaceDialog
           title={view.item.source.name}
-          close={() => setView(undefined)}
+          close={() => {
+            inspectionToken.current += 1;
+            setView(undefined);
+          }}
         >
           <div className="grid gap-2 p-4">
             <p className="text-sm">
@@ -386,6 +404,7 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
               className={primaryButton}
               onClick={() => {
                 comparisonToken.current += 1;
+                inspectionToken.current += 1;
                 void snapshots.remove(deleting.id).then(
                   () => {
                     if (baseline === deleting.id) setBaseline("");

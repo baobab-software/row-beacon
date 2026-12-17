@@ -12,6 +12,7 @@ import { useDatabaseWorkspace } from "../database/context";
 import { databaseService, operationMessage } from "../database/service";
 import {
   datasetComparison,
+  snapshotLabel,
   snapshots,
   type ComparisonOptions,
   type ComparisonSummary,
@@ -28,6 +29,7 @@ interface TableDraft {
   keyColumn: string;
   columns: string;
   keyFilter: string;
+  filterByKey: boolean;
 }
 interface SourceDraft {
   kind: "table" | "snapshot";
@@ -55,6 +57,7 @@ export function DatasetCompare() {
       keyColumn: "",
       columns: "",
       keyFilter: "",
+      filterByKey: false,
     },
     snapshotId: "",
   });
@@ -68,6 +71,7 @@ export function DatasetCompare() {
       keyColumn: "",
       columns: "",
       keyFilter: "",
+      filterByKey: false,
     },
     snapshotId: "",
   });
@@ -128,7 +132,7 @@ export function DatasetCompare() {
         .split(",")
         .map((column) => column.trim())
         .filter(Boolean),
-      keyFilter: draft.table.keyFilter.trim() || null,
+      keyFilter: draft.table.filterByKey ? draft.table.keyFilter : null,
     };
   }
 
@@ -350,7 +354,7 @@ function SourceEditor({
             <option value="">Choose a snapshot</option>
             {snapshots.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.source.name} · {item.source.schema}.{item.source.table}
+                {snapshotLabel(item)}
               </option>
             ))}
           </WorkspaceSelect>
@@ -414,9 +418,20 @@ function SourceEditor({
               className={fieldControl}
             />
           </Field>
-          <Field label="Single record key filter (optional)">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={draft.table.filterByKey}
+              onChange={(event) =>
+                setTable({ filterByKey: event.target.checked })
+              }
+            />
+            Compare only the specified record key
+          </label>
+          <Field label="Exact record key">
             <input
               value={draft.table.keyFilter}
+              disabled={!draft.table.filterByKey}
               onChange={(event) => setTable({ keyFilter: event.target.value })}
               className={fieldControl}
             />

@@ -492,6 +492,7 @@ fn numeric_anomaly_column(name: &str) -> bool {
 struct AnomalySampleRow {
     evaluated: i64,
     spread: String,
+    has_spread: bool,
     low: String,
     high: String,
     violations: i64,
@@ -628,6 +629,7 @@ async fn anomaly_threshold(
             column: Some(column.trim_matches('"').replace("\"\"", "\"")),
         });
     }
+    observations.truncate(OBSERVATION_LIMIT);
     let truncated = violations > observations.len() as i64;
     Ok(AnomalyOutcome {
         outcome: "observations".to_owned(),
@@ -718,6 +720,17 @@ async fn anomaly_row_count(
     })
 }
 
+// Interpolate between adjacent ranks in numeric arithmetic; percentile_cont
+// casts numeric inputs to float8, collapsing distinct large integers.
+fn numeric_quartile(numerator: u8) -> String {
+    let rank = format!("(last * {numerator})");
+    let lower = format!("pg_catalog.max(value) FILTER (WHERE position = {rank} / 4)");
+    let upper = format!("pg_catalog.max(value) FILTER (WHERE position = ({rank} + 3) / 4)");
+    format!(
+        "({lower} * (4 - pg_catalog.max({rank} % 4)) + {upper} * pg_catalog.max({rank} % 4)) / 4"
+    )
+}
+
 async fn anomaly_outlier(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     spec: &crate::features::anomalies::AnomalySpec,
@@ -761,11 +774,15 @@ async fn anomaly_outlier(
             "Interquartile range",
             "Interquartile range",
             format!(
-                "WITH stats AS MATERIALIZED (
-                    SELECT pg_catalog.count(s.{column}::pg_catalog.numeric) AS n,
-                           pg_catalog.percentile_cont(0.25) WITHIN GROUP (ORDER BY s.{column}::pg_catalog.numeric) AS q1,
-                           pg_catalog.percentile_cont(0.75) WITHIN GROUP (ORDER BY s.{column}::pg_catalog.numeric) AS q3
-                    FROM ONLY {source} s
+                "WITH ranked AS (
+                    SELECT s.{column}::pg_catalog.numeric AS value,
+                           pg_catalog.row_number() OVER (ORDER BY s.{column}) - 1 AS position,
+                           pg_catalog.count(*) OVER () - 1 AS last
+                    FROM ONLY {source} s WHERE s.{column} IS NOT NULL
+                ), stats AS MATERIALIZED (
+                    SELECT pg_catalog.count(*) AS n,
+                           {q1} AS q1, {q3} AS q3
+                    FROM ranked
                 ), bounds AS (
                     SELECT n, (q3 - q1) AS spread,
                            q1 - $1::pg_catalog.text::pg_catalog.numeric * (q3 - q1) AS low,
@@ -778,13 +795,16 @@ async fn anomaly_outlier(
                       AND (s.{column}::pg_catalog.numeric < b.low OR s.{column}::pg_catalog.numeric > b.high)
                 )
                 SELECT b.n, coalesce(b.spread::pg_catalog.text, '') AS spread,
+                       coalesce(b.spread > 0, false) AS has_spread,
                        coalesce(b.low::pg_catalog.text, '') AS low,
                        coalesce(b.high::pg_catalog.text, '') AS high,
                        (SELECT pg_catalog.count(*) FROM violations) AS violations,
                        coalesce((SELECT pg_catalog.json_agg(pg_catalog.json_build_array(pg_catalog.left(key::pg_catalog.text, 257), value::pg_catalog.text) ORDER BY key)
                          FROM (SELECT key, value FROM violations ORDER BY key LIMIT {}) sample), '[]'::pg_catalog.json)::pg_catalog.text AS sample
                 FROM bounds b",
-                OBSERVATION_LIMIT + 1
+                OBSERVATION_LIMIT + 1,
+                q1 = numeric_quartile(1),
+                q3 = numeric_quartile(3),
             ),
         ),
         OutlierStatistic::ZScore => (
@@ -807,6 +827,7 @@ async fn anomaly_outlier(
                       AND (s.{column}::pg_catalog.numeric < b.low OR s.{column}::pg_catalog.numeric > b.high)
                 )
                 SELECT b.n, coalesce(b.spread::pg_catalog.text, '') AS spread,
+                       coalesce(b.spread > 0, false) AS has_spread,
                        coalesce(b.low::pg_catalog.text, '') AS low,
                        coalesce(b.high::pg_catalog.text, '') AS high,
                        (SELECT pg_catalog.count(*) FROM violations) AS violations,
@@ -820,13 +841,24 @@ async fn anomaly_outlier(
             "Median absolute deviation",
             "Median absolute deviation",
             format!(
-                "WITH stats AS MATERIALIZED (
-                    SELECT pg_catalog.count(s.{column}::pg_catalog.numeric) AS n,
-                           pg_catalog.percentile_cont(0.5) WITHIN GROUP (ORDER BY s.{column}::pg_catalog.numeric) AS median
-                    FROM ONLY {source} s
-                ), mad AS MATERIALIZED (
-                    SELECT pg_catalog.percentile_cont(0.5) WITHIN GROUP (ORDER BY pg_catalog.abs(s.{column}::pg_catalog.numeric - (SELECT median FROM stats))) AS spread
+                "WITH ranked AS (
+                    SELECT s.{column}::pg_catalog.numeric AS value,
+                           pg_catalog.row_number() OVER (ORDER BY s.{column}) AS position,
+                           pg_catalog.count(*) OVER () AS n
                     FROM ONLY {source} s WHERE s.{column} IS NOT NULL
+                ), stats AS MATERIALIZED (
+                    SELECT pg_catalog.count(*) AS n,
+                           pg_catalog.avg(value) FILTER (WHERE position IN ((n+1)/2, (n+2)/2)) AS median
+                    FROM ranked
+                ), deviations AS (
+                    SELECT pg_catalog.abs(s.{column}::pg_catalog.numeric - stats.median) AS value, stats.n
+                    FROM ONLY {source} s, stats WHERE s.{column} IS NOT NULL
+                ), ranked_deviations AS (
+                    SELECT value, n, pg_catalog.row_number() OVER (ORDER BY value) AS position
+                    FROM deviations
+                ), mad AS MATERIALIZED (
+                    SELECT pg_catalog.avg(value) FILTER (WHERE position IN ((n+1)/2, (n+2)/2)) AS spread
+                    FROM ranked_deviations
                 ), bounds AS (
                     SELECT s.n, s.median, m.spread,
                            s.median - $1::pg_catalog.text::pg_catalog.numeric * m.spread AS low,
@@ -839,6 +871,7 @@ async fn anomaly_outlier(
                       AND (s.{column}::pg_catalog.numeric < b.low OR s.{column}::pg_catalog.numeric > b.high)
                 )
                 SELECT b.n, coalesce(b.spread::pg_catalog.text, '') AS spread,
+                       coalesce(b.spread > 0, false) AS has_spread,
                        coalesce(b.low::pg_catalog.text, '') AS low,
                        coalesce(b.high::pg_catalog.text, '') AS high,
                        (SELECT pg_catalog.count(*) FROM violations) AS violations,
@@ -857,6 +890,7 @@ async fn anomaly_outlier(
     let data = AnomalySampleRow {
         evaluated: row.try_get("n").map_err(|_| AppError::storage())?,
         spread: row.try_get("spread").map_err(|_| AppError::storage())?,
+        has_spread: row.try_get("has_spread").map_err(|_| AppError::storage())?,
         low: row.try_get("low").map_err(|_| AppError::storage())?,
         high: row.try_get("high").map_err(|_| AppError::storage())?,
         violations: row.try_get("violations").map_err(|_| AppError::storage())?,
@@ -873,12 +907,7 @@ async fn anomaly_outlier(
             elapsed,
         ));
     }
-    let spread_zero = data
-        .spread
-        .parse::<f64>()
-        .map(|value| value == 0.0)
-        .unwrap_or(true);
-    if spread_zero {
+    if !data.has_spread {
         return Ok(AnomalyOutcome::inconclusive(
             data.evaluated,
             format!(
@@ -923,6 +952,7 @@ async fn anomaly_outlier(
             column: Some(column_name.clone()),
         });
     }
+    observations.truncate(OBSERVATION_LIMIT);
     let truncated = data.violations > observations.len() as i64;
     Ok(AnomalyOutcome {
         outcome: "observations".to_owned(),
@@ -989,12 +1019,12 @@ async fn anomaly_status_distribution(
     let column = quote_identifier(column)?;
     let sql = format!(
         "WITH grouped AS MATERIALIZED (
-            SELECT s.{column}::pg_catalog.text AS value,
+            SELECT s.{column}::pg_catalog.text COLLATE pg_catalog.\"C\" AS value,
                    pg_catalog.count(*) AS n,
                    pg_catalog.min(pg_catalog.left(s.{key}::pg_catalog.text, 257)) AS sample_key
             FROM ONLY {source} s
             WHERE s.{column} IS NOT NULL
-            GROUP BY s.{column}
+            GROUP BY 1
         ), unexpected AS (
             SELECT g.value, g.n, g.sample_key
             FROM grouped g
@@ -1006,7 +1036,7 @@ async fn anomaly_status_distribution(
             FROM pg_catalog.unnest($1::pg_catalog.text[]) WITH ORDINALITY AS e(value, position)
             LEFT JOIN grouped g ON g.value = e.value
         ), stats AS (
-            SELECT pg_catalog.count(*) AS evaluated,
+            SELECT coalesce(pg_catalog.sum(g.n), 0)::pg_catalog.int8 AS evaluated,
                    pg_catalog.count(*) FILTER (WHERE NOT (g.value = ANY($1::pg_catalog.text[]))) AS unexpected_values
             FROM grouped g
         )
@@ -1062,12 +1092,9 @@ async fn anomaly_status_distribution(
         };
         observations.push(AnomalyObservation {
             method: "status_distribution".to_owned(),
-            reason: format!(
-                "Status value is not in the configured expected statuses ({}).",
-                expected.join(", ")
-            ),
+            reason: "Status value is not in the configured expected statuses.".to_owned(),
             observed: format!("{display}: {count} records ({:.2}%)", share(*count)),
-            expected: format!("one of: {}", expected.join(", ")),
+            expected: "One of the configured statuses".to_owned(),
             record_reference: sample_key
                 .as_ref()
                 .filter(|key| key.chars().count() <= 256)
@@ -1378,7 +1405,8 @@ impl DatabaseConnection for PostgresConnection {
             String::new()
         };
         let sql = format!(
-            "SELECT ARRAY[{values}] FROM ONLY {source}{key_filter} ORDER BY {key} LIMIT 101"
+            "SELECT ARRAY[{values}] FROM ONLY {source}{key_filter} ORDER BY {key} LIMIT {}",
+            crate::features::verification::SNAPSHOT_ROW_LIMIT + 1
         );
         let mut query = sqlx::query_scalar(&sql);
         if let Some(value) = &spec.key_filter {
@@ -1387,8 +1415,8 @@ impl DatabaseConnection for PostgresConnection {
         let mut rows: Vec<Vec<Option<String>>> =
             query.fetch_all(&mut *tx).await.map_err(errors::query)?;
         tx.rollback().await.map_err(errors::query)?;
-        let mut truncated = rows.len() > 100;
-        rows.truncate(100);
+        let mut truncated = rows.len() > crate::features::verification::SNAPSHOT_ROW_LIMIT;
+        rows.truncate(crate::features::verification::SNAPSHOT_ROW_LIMIT);
         // Drop oversized rows rather than persisting values that resemble complete cells.
         rows.retain(|row| {
             let keep = row.first().is_some_and(Option::is_some)
@@ -1411,8 +1439,15 @@ impl DatabaseConnection for PostgresConnection {
         &self,
         id: &str,
         config: &crate::features::verification::Config,
+        cancel_requested: &AtomicBool,
     ) -> AppResult<crate::features::verification::Outcome> {
         use crate::features::verification::{self, Check, Outcome};
+        if cancel_requested.load(Ordering::SeqCst) {
+            return Err(AppError::new(
+                ErrorCode::QueryCancelled,
+                "Verification cancelled.",
+            ));
+        }
         self.check_investigation_role().await?;
         let plan = verification::plan(config)?;
         let pool = self.pool_for(Some(&config.database)).await?;
@@ -1431,6 +1466,13 @@ impl DatabaseConnection for PostgresConnection {
         .await
         .map_err(errors::query)?;
         let entry = self.register_execution(id, pid, database).await?;
+        if cancel_requested.load(Ordering::SeqCst) {
+            self.finish_execution(id).await;
+            return Err(AppError::new(
+                ErrorCode::QueryCancelled,
+                "Verification cancelled.",
+            ));
+        }
         let started = Instant::now();
         let execution = tokio::time::timeout(Duration::from_millis(u64::from(verification::TIMEOUT_MS) + 1000), async {
             let table = lock_verification_table(&mut tx, &config.schema, &config.table).await?;
@@ -1602,13 +1644,19 @@ impl DatabaseConnection for PostgresConnection {
         &self,
         id: &str,
         spec: &crate::features::anomalies::AnomalySpec,
+        cancel_requested: &AtomicBool,
     ) -> AppResult<crate::features::anomalies::AnomalyOutcome> {
-        use crate::features::anomalies::{AnomalyMethod, OBSERVATION_LIMIT, RUN_TIMEOUT_MS};
-        let _ = OBSERVATION_LIMIT;
+        use crate::features::anomalies::{AnomalyMethod, RUN_TIMEOUT_MS};
         crate::features::anomalies::validate(spec)?;
         if matches!(spec.method, AnomalyMethod::SnapshotChange { .. }) {
             return Err(AppError::validation(
                 "Snapshot change detection runs locally against stored snapshots.",
+            ));
+        }
+        if cancel_requested.load(Ordering::SeqCst) {
+            return Err(AppError::new(
+                ErrorCode::QueryCancelled,
+                "Anomaly detection cancelled.",
             ));
         }
         self.check_investigation_role().await?;
@@ -1631,6 +1679,13 @@ impl DatabaseConnection for PostgresConnection {
         .await
         .map_err(errors::query)?;
         let entry = self.register_execution(id, pid, database).await?;
+        if cancel_requested.load(Ordering::SeqCst) {
+            self.finish_execution(id).await;
+            return Err(AppError::new(
+                ErrorCode::QueryCancelled,
+                "Anomaly detection cancelled.",
+            ));
+        }
         let started = Instant::now();
         let execution = tokio::time::timeout(
             Duration::from_millis(u64::from(RUN_TIMEOUT_MS) + 1000),

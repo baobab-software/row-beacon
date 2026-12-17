@@ -535,18 +535,7 @@ pub async fn record_comparison(
     let baseline = serde_json::to_string(baseline).map_err(|_| AppError::storage())?;
     let followup = serde_json::to_string(followup).map_err(|_| AppError::storage())?;
     let options_json = serde_json::to_string(options).map_err(|_| AppError::storage())?;
-    let result_json = result
-        .map(storable_result)
-        .transpose()?
-        .map(|value| serde_json::to_string(&value))
-        .transpose()
-        .map_err(|_| AppError::storage())?;
-    if result_json
-        .as_ref()
-        .is_some_and(|value| value.len() > 65536)
-    {
-        return Err(AppError::storage());
-    }
+    let result_json = result.map(storable_result).transpose()?;
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -581,24 +570,45 @@ pub async fn record_comparison(
     Ok(id)
 }
 
-fn storable_result(result: &DatasetComparison) -> AppResult<DatasetComparison> {
+fn storable_result(result: &DatasetComparison) -> AppResult<String> {
     let mut compact = result.clone();
+    compact.truncated |= [
+        compact.added.len(),
+        compact.missing.len(),
+        compact.changed.len(),
+    ]
+    .into_iter()
+    .any(|count| count > PERSIST_SAMPLE_LIMIT);
     compact.added.truncate(PERSIST_SAMPLE_LIMIT);
     compact.missing.truncate(PERSIST_SAMPLE_LIMIT);
     compact.changed.truncate(PERSIST_SAMPLE_LIMIT);
     for key in compact.added.iter_mut().chain(compact.missing.iter_mut()) {
-        truncate(key);
+        compact.truncated |= truncate(key);
     }
     for change in &mut compact.changed {
-        truncate(&mut change.key);
+        compact.truncated |= truncate(&mut change.key);
     }
-    Ok(compact)
+    loop {
+        let json = serde_json::to_string(&compact).map_err(|_| AppError::storage())?;
+        if json.len() <= super::verification::RESULT_BYTE_LIMIT {
+            return Ok(json);
+        }
+        if compact.changed.pop().is_none()
+            && compact.added.pop().is_none()
+            && compact.missing.pop().is_none()
+        {
+            return Err(AppError::storage());
+        }
+        compact.truncated = true;
+    }
 }
 
-fn truncate(value: &mut String) {
-    if value.chars().count() > PERSIST_KEY_CHARS {
-        *value = value.chars().take(PERSIST_KEY_CHARS).collect::<String>() + "…";
+fn truncate(value: &mut String) -> bool {
+    if value.chars().count() <= PERSIST_KEY_CHARS {
+        return false;
     }
+    *value = value.chars().take(PERSIST_KEY_CHARS).collect::<String>() + "…";
+    true
 }
 
 pub async fn comparisons(pool: &SqlitePool, workspace: &str) -> AppResult<Vec<ComparisonSummary>> {
