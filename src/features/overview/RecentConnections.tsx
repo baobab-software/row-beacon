@@ -1,11 +1,14 @@
 import { ArrowUpRight, Database, Ellipsis } from "lucide-react";
+import { useState } from "react";
 import {
   controlFocus,
   NewConnectionButton,
   secondaryButton,
 } from "../../components/ui/WorkspaceButtons";
+import { Feedback } from "../../components/ui/WorkspaceControls";
 import { useDatabaseWorkspace } from "../database/context";
 import { environments } from "../database/engines";
+import { operationMessage } from "../database/service";
 import { workspaceHref } from "../workspace/navigation";
 import {
   formatActivity,
@@ -13,7 +16,17 @@ import {
   type ConnectionSummary,
 } from "../workspace/workspaceState";
 
-function ConnectionLabel({ connection }: { connection: ConnectionSummary }) {
+function ConnectionLabel({
+  connection,
+  opening,
+  disabled,
+  onOpen,
+}: {
+  connection: ConnectionSummary;
+  opening: boolean;
+  disabled: boolean;
+  onOpen: () => void;
+}) {
   const hostname = connection.hostname?.match(
     /^[\p{Letter}\p{Number}._:[\]-]+$/u,
   )?.[0];
@@ -30,9 +43,15 @@ function ConnectionLabel({ connection }: { connection: ConnectionSummary }) {
         )}
       </span>
       <div className="min-w-0">
-        <span title={connection.name} className="block truncate font-semibold">
-          {connection.name}
-        </span>
+        <button
+          type="button"
+          title={`Open ${connection.name} in Data Explorer`}
+          disabled={disabled}
+          onClick={onOpen}
+          className={`block w-fit max-w-full truncate rounded text-left font-semibold text-workspace-emerald underline-offset-2 hover:underline enabled:cursor-pointer disabled:opacity-60 ${controlFocus}`}
+        >
+          {opening ? `Opening ${connection.name}…` : connection.name}
+        </button>
         {hostname && (
           <span
             title={hostname}
@@ -53,7 +72,23 @@ export function RecentConnections({
   connections: ReturnType<typeof getWorkspaceOverview>["recentConnections"];
   now: Date;
 }) {
-  const { profiles, showWizard } = useDatabaseWorkspace();
+  const { profiles, showWizard, openConnection } = useDatabaseWorkspace();
+  const [openingId, setOpeningId] = useState<string>();
+  const [error, setError] = useState<string>();
+
+  async function open(connection: ConnectionSummary) {
+    if (openingId) return;
+    setOpeningId(connection.id);
+    setError(undefined);
+    try {
+      await openConnection(connection.id);
+    } catch (failure) {
+      setError(operationMessage(failure, `Could not open ${connection.name}.`));
+    } finally {
+      setOpeningId(undefined);
+    }
+  }
+
   return (
     <section
       aria-labelledby="recent-connections"
@@ -75,6 +110,12 @@ export function RecentConnections({
           View all <ArrowUpRight size={13} aria-hidden="true" />
         </a>
       </div>
+
+      {error && (
+        <div className="mt-3">
+          <Feedback message={error} error />
+        </div>
+      )}
 
       <table
         aria-labelledby="recent-connections"
@@ -132,7 +173,12 @@ export function RecentConnections({
           {connections.map(({ connection, lastUsed }) => (
             <tr key={connection.id}>
               <td className="border-b border-workspace-border/70 px-2 py-2.5 @min-[36rem]:px-3">
-                <ConnectionLabel connection={connection} />
+                <ConnectionLabel
+                  connection={connection}
+                  disabled={openingId !== undefined}
+                  opening={openingId === connection.id}
+                  onOpen={() => void open(connection)}
+                />
               </td>
               <td className="border-b border-workspace-border/70 px-1.5 @min-[36rem]:px-2">
                 <span

@@ -10,6 +10,14 @@ import {
 } from "../../components/ui/WorkspaceControls";
 import { useDatabaseWorkspace } from "../database/context";
 import { databaseService, operationMessage } from "../database/service";
+import {
+  evidence,
+  sensitivities,
+  sensitivityHint,
+  sensitivityLabel,
+  type Sensitivity,
+  type SensitivitySuggestion,
+} from "../evidence/service";
 import { investigations, type Investigation } from "../investigations/service";
 import { Anomalies } from "./Anomalies";
 import { DatasetCompare } from "./DatasetCompare";
@@ -55,6 +63,15 @@ export default function VerificationPage({
   const [error, setError] = useState<string>();
   const [progress, setProgress] = useState("");
   const [notice, setNotice] = useState<string>();
+  const [captureOpen, setCaptureOpen] = useState(false);
+  const [captureTitle, setCaptureTitle] = useState("");
+  const [captureDescription, setCaptureDescription] = useState("");
+  const [captureSensitivity, setCaptureSensitivity] =
+    useState<Sensitivity>("internal");
+  const [captureSuggestions, setCaptureSuggestions] = useState<
+    SensitivitySuggestion[]
+  >([]);
+  const [capturing, setCapturing] = useState(false);
   const historyGeneration = useRef(0);
   const running = useRef(false);
   const operation = useRef<string | undefined>(undefined);
@@ -551,7 +568,155 @@ export default function VerificationPage({
                     >
                       Create observation
                     </button>
+                    <button
+                      type="button"
+                      disabled={!(current.investigationId || caseId)}
+                      className={secondaryButton}
+                      onClick={() => {
+                        setCaptureTitle(
+                          `${current.config.name} · verification result`,
+                        );
+                        setCaptureDescription(
+                          `Verification rule version ${current.version} outcome: ${outcomeLabel(current)}. ${current.result?.evaluated} evaluated, ${current.result?.violations} violations.`,
+                        );
+                        setCaptureOpen(true);
+                        setError(undefined);
+                        setNotice(undefined);
+                        void sensitivityHint([
+                          current.config.column,
+                          current.config.keyColumn,
+                        ]).then(
+                          (hint) => {
+                            setCaptureSuggestions(hint.suggestions);
+                            if (hint.sensitivity)
+                              setCaptureSensitivity(hint.sensitivity);
+                          },
+                          () => undefined,
+                        );
+                      }}
+                    >
+                      Capture as evidence
+                    </button>
                   </div>
+                  {captureOpen && (
+                    <WorkspaceDialog
+                      title="Capture verification result as evidence"
+                      description="Stores a derived snapshot of this run outcome with a SHA-256 digest. Verification outcomes never change finding status automatically."
+                      close={() => !capturing && setCaptureOpen(false)}
+                      busy={capturing}
+                    >
+                      <form
+                        className="grid gap-3 p-4 text-xs"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          const investigationId =
+                            current.investigationId || caseId;
+                          if (!investigationId) return;
+                          setCapturing(true);
+                          setError(undefined);
+                          void evidence
+                            .captureVerification({
+                              investigationId,
+                              runId: current.id,
+                              title: captureTitle.trim(),
+                              description: captureDescription,
+                              sensitivity: captureSensitivity,
+                            })
+                            .then(
+                              (created) => {
+                                setCaptureOpen(false);
+                                setNotice(
+                                  `Captured ${created.reference} as verification evidence.`,
+                                );
+                                updated();
+                              },
+                              (failure) => {
+                                setError(
+                                  operationMessage(
+                                    failure,
+                                    "Could not capture the verification result.",
+                                  ),
+                                );
+                              },
+                            )
+                            .finally(() => setCapturing(false));
+                        }}
+                      >
+                        {error && <Feedback message={error} error />}
+                        {captureSuggestions.length > 0 && (
+                          <div className="grid gap-1 rounded-lg border border-workspace-warning/40 bg-workspace-warning/10 p-2">
+                            {captureSuggestions.map((suggestion) => (
+                              <p
+                                key={`${suggestion.field}/${suggestion.category}`}
+                              >
+                                <span className="font-mono">
+                                  {suggestion.field}
+                                </span>
+                                : {suggestion.reason}
+                              </p>
+                            ))}
+                          </div>
+                        )}
+                        <label className="grid gap-1">
+                          Title
+                          <input
+                            required
+                            maxLength={200}
+                            className={fieldControl}
+                            value={captureTitle}
+                            onChange={(event) =>
+                              setCaptureTitle(event.target.value)
+                            }
+                          />
+                        </label>
+                        <label className="grid gap-1">
+                          Description
+                          <textarea
+                            maxLength={4000}
+                            className={`min-h-16 ${fieldControl}`}
+                            value={captureDescription}
+                            onChange={(event) =>
+                              setCaptureDescription(event.target.value)
+                            }
+                          />
+                        </label>
+                        <label className="grid gap-1">
+                          Sensitivity
+                          <WorkspaceSelect
+                            value={captureSensitivity}
+                            onChange={(event) =>
+                              setCaptureSensitivity(
+                                event.target.value as Sensitivity,
+                              )
+                            }
+                          >
+                            {sensitivities.map((value) => (
+                              <option key={value} value={value}>
+                                {sensitivityLabel(value)}
+                              </option>
+                            ))}
+                          </WorkspaceSelect>
+                        </label>
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            className={secondaryButton}
+                            disabled={capturing}
+                            onClick={() => setCaptureOpen(false)}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            className={primaryButton}
+                            disabled={capturing}
+                          >
+                            Capture evidence
+                          </button>
+                        </div>
+                      </form>
+                    </WorkspaceDialog>
+                  )}
                 </>
               )}
               {!current.investigationId && current.status !== "running" && (

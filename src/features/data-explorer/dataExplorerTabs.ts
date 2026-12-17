@@ -11,10 +11,17 @@ export function openTableTab(
   tab: DatabaseObject,
 ): { tabs: DatabaseObject[]; activeKey: string } {
   const key = tableTabKey(tab);
-  const exists = tabs.some((existing) => tableTabKey(existing) === key);
+  const existing = tabs.find((candidate) =>
+    candidate.id && tab.id
+      ? candidate.id === tab.id
+      : candidate.schema === tab.schema &&
+        candidate.name === tab.name &&
+        candidate.kind === tab.kind &&
+        (candidate.detail ?? null) === (tab.detail ?? null),
+  );
   return {
-    tabs: exists ? tabs : [...tabs, tab],
-    activeKey: key,
+    tabs: existing ? tabs : [...tabs, tab],
+    activeKey: existing ? tableTabKey(existing) : key,
   };
 }
 

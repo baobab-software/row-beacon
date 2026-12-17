@@ -51,35 +51,35 @@ impl Priority {
 pub struct InvestigationInput {
     pub id: Option<String>,
     pub connection_id: Option<String>,
-    title: String,
-    description: String,
-    objective: String,
-    status: Status,
-    priority: Priority,
-    category: String,
-    tags: Vec<String>,
+    pub title: String,
+    pub description: String,
+    pub objective: String,
+    pub status: Status,
+    pub priority: Priority,
+    pub category: String,
+    pub tags: Vec<String>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Investigation {
     pub id: String,
-    reference: String,
+    pub reference: String,
     pub connection_id: Option<String>,
-    connection_name: Option<String>,
-    environment: Option<String>,
-    title: String,
-    description: String,
-    objective: String,
+    pub connection_name: Option<String>,
+    pub environment: Option<String>,
+    pub title: String,
+    pub description: String,
+    pub objective: String,
     pub status: String,
-    priority: String,
-    category: String,
-    tags: Vec<String>,
-    created_at: String,
-    updated_at: String,
-    resolved_at: Option<String>,
-    archived_at: Option<String>,
-    finding_count: i64,
+    pub priority: String,
+    pub category: String,
+    pub tags: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub resolved_at: Option<String>,
+    pub archived_at: Option<String>,
+    pub finding_count: i64,
 }
 
 const SELECT: &str = "SELECT i.*, c.name AS connection_name, c.environment,
@@ -351,8 +351,8 @@ impl EntryBody {
 pub struct Entry {
     pub id: String,
     pub body: EntryBody,
-    created_at: String,
-    updated_at: String,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 pub async fn entries(

@@ -2,12 +2,16 @@ import {
   ArrowDownUp,
   Bookmark,
   ClipboardList,
+  FileText,
+  HardDrive,
   ListChecks,
   CodeXml,
   Database,
   History,
   House,
+  Package,
   Settings,
+  ShieldCheck,
   Table2,
 } from "lucide-react";
 import { useSyncExternalStore } from "react";
@@ -45,6 +49,24 @@ export const workspaceRoutes = [
     group: "Workspace",
   },
   {
+    path: "/evidence",
+    label: "Evidence Library",
+    icon: ShieldCheck,
+    group: "Workspace",
+  },
+  {
+    path: "/reports",
+    label: "Reports",
+    icon: FileText,
+    group: "Workspace",
+  },
+  {
+    path: "/bundles",
+    label: "Bundles",
+    icon: Package,
+    group: "Workspace",
+  },
+  {
     path: "/query-history",
     label: "Query History",
     icon: History,
@@ -62,6 +84,7 @@ export const workspaceRoutes = [
     icon: ArrowDownUp,
     group: "Manage",
   },
+  { path: "/storage", label: "Storage", icon: HardDrive, group: "Manage" },
   { path: "/settings", label: "Settings", icon: Settings, group: "Manage" },
 ] as const;
 
@@ -83,7 +106,11 @@ function getRoute(): WorkspaceRoute {
     ? "/settings"
     : hash.startsWith("/investigations/")
       ? "/investigations"
-      : hash;
+      : hash.startsWith("/evidence/")
+        ? "/evidence"
+        : hash.startsWith("/reports/")
+          ? "/reports"
+          : hash;
   return (
     workspaceRoutes.find((route) => route.path === path) ?? workspaceRoutes[0]
   );

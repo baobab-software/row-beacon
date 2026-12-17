@@ -20,6 +20,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
         7,
         include_str!("../../migrations/0007_observation_claims.sql"),
     ),
+    (
+        8,
+        include_str!("../../migrations/0008_evidence_reporting.sql"),
+    ),
 ];
 
 pub async fn apply(pool: &SqlitePool) -> AppResult<()> {
@@ -95,5 +99,11 @@ mod tests {
 
         assert_eq!(defaults, 1);
         assert_eq!(versions, MIGRATIONS.len() as i64);
+
+        let templates: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM report_templates")
+            .fetch_one(storage.pool())
+            .await
+            .unwrap();
+        assert_eq!(templates, 5);
     }
 }

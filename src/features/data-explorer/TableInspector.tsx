@@ -1,63 +1,18 @@
-import { useEffect, useState } from "react";
-import { Feedback } from "../../components/ui/WorkspaceControls";
-import { databaseService, operationMessage } from "../database/service";
-import type { DatabaseObject, TableStructure } from "../database/types";
+import { ArrowUpRight } from "lucide-react";
+import { secondaryButton } from "../../components/ui/WorkspaceButtons";
+import type { TableStructure } from "../database/types";
+import { referencesFrom } from "./relationships";
 
 export function TableInspector({
-  id,
-  database,
-  object,
+  structure,
+  openRelated,
 }: {
-  id: string;
-  database: string;
-  object: DatabaseObject;
+  structure: TableStructure;
+  openRelated: (schema: string, table: string) => void;
 }) {
-  const [structure, setStructure] = useState<TableStructure>();
-  const [error, setError] = useState<string>();
-  const [version, setVersion] = useState(0);
-
-  useEffect(() => {
-    let live = true;
-    void databaseService.structure(id, database, object).then(
-      (data) => {
-        if (live) {
-          setStructure(data);
-          setError(undefined);
-        }
-      },
-      (failure) => {
-        if (live)
-          setError(operationMessage(failure, "Could not read table metadata."));
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [id, database, object, version]);
-
-  if (error)
-    return (
-      <div className="grid gap-2 p-3">
-        <Feedback message={error} error />
-        <button
-          type="button"
-          className="w-fit text-xs text-workspace-emerald"
-          onClick={() => {
-            setError(undefined);
-            setVersion(version + 1);
-          }}
-        >
-          Retry
-        </button>
-      </div>
-    );
-  if (!structure)
-    return (
-      <p role="status" className="p-4 text-sm text-workspace-secondary">
-        Reading table structure…
-      </p>
-    );
-
+  const outgoing = structure.relationships.filter((relationship) =>
+    referencesFrom(structure.object, relationship),
+  );
   return (
     <div className="grid gap-4 p-4 text-xs">
       <div>
@@ -79,11 +34,13 @@ export function TableInspector({
         <table className="w-full text-left">
           <thead className="bg-workspace-elevated">
             <tr>
-              {["Column", "Type", "Nullable", "Default"].map((name) => (
-                <th scope="col" key={name} className="p-2">
-                  {name}
-                </th>
-              ))}
+              {["Column", "Type", "Nullable", "Default", "References"].map(
+                (name) => (
+                  <th scope="col" key={name} className="p-2">
+                    {name}
+                  </th>
+                ),
+              )}
             </tr>
           </thead>
           <tbody>
@@ -99,6 +56,28 @@ export function TableInspector({
                 <td className="p-2 font-mono">{column.dataType}</td>
                 <td className="p-2">{column.nullable ? "Yes" : "No"}</td>
                 <td className="p-2 font-mono">{column.defaultValue ?? "—"}</td>
+                <td className="p-2 font-mono">
+                  {outgoing
+                    .filter((item) => item.sourceColumns.includes(column.name))
+                    .map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`mr-1 mb-1 ${secondaryButton}`}
+                        onClick={() =>
+                          openRelated(item.targetSchema, item.targetTable)
+                        }
+                      >
+                        <ArrowUpRight size={12} aria-hidden="true" />
+                        {item.targetSchema}.{item.targetTable}.
+                        {
+                          item.targetColumns[
+                            item.sourceColumns.indexOf(column.name)
+                          ]
+                        }
+                      </button>
+                    ))}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -146,6 +125,22 @@ export function TableInspector({
                   {item.sourceColumns.join(", ")}) → {item.targetSchema}.
                   {item.targetTable} ({item.targetColumns.join(", ")})
                 </p>
+                <button
+                  type="button"
+                  className={`mt-2 ${secondaryButton}`}
+                  onClick={() => {
+                    const fromHere = referencesFrom(structure.object, item);
+                    openRelated(
+                      fromHere ? item.targetSchema : item.sourceSchema,
+                      fromHere ? item.targetTable : item.sourceTable,
+                    );
+                  }}
+                >
+                  <ArrowUpRight size={12} aria-hidden="true" />
+                  {referencesFrom(structure.object, item)
+                    ? "Open referenced table"
+                    : "Open referencing table"}
+                </button>
               </li>
             ))}
           </ul>

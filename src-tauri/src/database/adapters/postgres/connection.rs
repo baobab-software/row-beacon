@@ -2017,8 +2017,9 @@ impl DatabaseConnection for PostgresConnection {
         &self,
         database: &str,
         schema: Option<&str>,
+        relations_only: bool,
     ) -> AppResult<Vec<ObjectSummary>> {
-        metadata::list_objects(self, database, schema).await
+        metadata::list_objects(self, database, schema, relations_only).await
     }
 
     async fn describe_table(
