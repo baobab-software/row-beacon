@@ -47,7 +47,7 @@ sha2 = "0.10"
 hmac = "0.12"
 num-bigint = "0.4"
 hex = "0.4"
-zip = { version = "4.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.0", default-features = false, features = ["deflate"] }
 printpdf = { version = "0.13", default-features = false }
 
 [features]
