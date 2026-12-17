@@ -1,6 +1,7 @@
 import { Download, RefreshCw, ShieldCheck, Trash2, Upload } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { WorkspaceThemePreference } from "../workspace/useWorkspaceTheme";
+import { ProviderSettings } from "../ai/ProviderSettings";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { useDatabaseWorkspace } from "../database/context";
 import { databaseService, operationMessage } from "../database/service";
@@ -165,6 +166,7 @@ export default function SettingsPage({
             </header>
           )}
           {id === "about" && <AboutSettings />}
+          {id === "ai-providers" && <ProviderSettings key={workspace.id} />}
           {id === "appearance" && (
             <AppearanceSettings
               theme={themePreference}

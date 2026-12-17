@@ -32,6 +32,13 @@ pub enum ErrorCode {
     TransactionError,
     DatabaseObjectNotFound,
     ExportFailed,
+    AiInvalidResponse,
+    AiProviderError,
+    AiProviderUnavailable,
+    AiRateLimited,
+    AiUnavailable,
+    AiTimeout,
+    AiCancelled,
     InternalError,
 }
 
@@ -42,6 +49,8 @@ pub struct AppError {
     pub code: ErrorCode,
     pub message: String,
     pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
 }
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -76,6 +85,13 @@ impl ErrorCode {
             ErrorCode::TransactionError => "TRANSACTION_ERROR",
             ErrorCode::DatabaseObjectNotFound => "DATABASE_OBJECT_NOT_FOUND",
             ErrorCode::ExportFailed => "EXPORT_FAILED",
+            ErrorCode::AiInvalidResponse => "AI_INVALID_RESPONSE",
+            ErrorCode::AiProviderError => "AI_PROVIDER_ERROR",
+            ErrorCode::AiProviderUnavailable => "AI_PROVIDER_UNAVAILABLE",
+            ErrorCode::AiRateLimited => "AI_RATE_LIMITED",
+            ErrorCode::AiUnavailable => "AI_UNAVAILABLE",
+            ErrorCode::AiTimeout => "AI_TIMEOUT",
+            ErrorCode::AiCancelled => "AI_CANCELLED",
             ErrorCode::InternalError => "INTERNAL_ERROR",
         }
     }
@@ -86,6 +102,7 @@ impl AppError {
         Self {
             code,
             message: message.into(),
+            http_status: None,
             retryable: matches!(
                 code,
                 ErrorCode::AuthenticationFailed
@@ -97,6 +114,9 @@ impl AppError {
                     | ErrorCode::CredentialStorageUnavailable
                     | ErrorCode::CredentialNotFound
                     | ErrorCode::ConnectionLost
+                    | ErrorCode::AiRateLimited
+                    | ErrorCode::AiProviderUnavailable
+                    | ErrorCode::AiTimeout
             ),
         }
     }

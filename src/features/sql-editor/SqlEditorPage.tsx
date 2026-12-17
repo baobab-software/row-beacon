@@ -26,6 +26,8 @@ import {
   WorkspaceDialog,
   WorkspaceSelect,
 } from "../../components/ui/WorkspaceControls";
+import { AskData } from "../ai/AskDataPage";
+import type { Task } from "../ai/service";
 import { useDatabaseWorkspace } from "../database/context";
 import { DatabaseSelectors } from "../database/DatabaseSelectors";
 import { ResultTable } from "../database/ResultTable";
@@ -79,6 +81,10 @@ export default function SqlEditorPage({
   const [transaction, setTransaction] = useState<{
     key: string;
     status: TransactionStatus;
+  }>();
+  const [assistant, setAssistant] = useState<{
+    task: Task;
+    question: string;
   }>();
   const [transactionBusy, setTransactionBusy] = useState(false);
   const [maxRows, setMaxRows] = useState(500);
@@ -319,6 +325,18 @@ export default function SqlEditorPage({
           </div>
         </WorkspaceDialog>
       )}
+      {visible && assistant && (
+        <section
+          aria-label="SQL AI assistant"
+          className="rounded-xl border border-workspace-border p-3"
+        >
+          <AskData
+            key={assistant.task + assistant.question}
+            initialTask={assistant.task}
+            initialQuestion={assistant.question}
+          />
+        </section>
+      )}
       <DatabaseSelectors
         catalog={catalog}
         schema={schema}
@@ -399,6 +417,46 @@ export default function SqlEditorPage({
           </button>
         </div>
         <div className="flex flex-wrap items-center gap-2 pb-1">
+          <button
+            type="button"
+            className={secondaryButton}
+            disabled={!tab.sql.trim()}
+            onClick={() =>
+              setAssistant({
+                task: "explain",
+                question: `Explain this SQL:\n${tab.sql}`.slice(0, 3000),
+              })
+            }
+          >
+            Explain with AI
+          </button>
+          {tab.error && tab.sql.trim() && (
+            <button
+              type="button"
+              className={secondaryButton}
+              onClick={() =>
+                setAssistant({
+                  task: "correct",
+                  question:
+                    `Review this query error and suggest a correction.\nError: ${tab.message ?? "Unknown error"}\nSQL: ${tab.sql}`.slice(
+                      0,
+                      3000,
+                    ),
+                })
+              }
+            >
+              Correct with AI
+            </button>
+          )}
+          {assistant && (
+            <button
+              type="button"
+              className={secondaryButton}
+              onClick={() => setAssistant(undefined)}
+            >
+              Close AI assistant
+            </button>
+          )}
           {catalog.connected && (
             <>
               <label className="flex items-center gap-1 text-xs text-workspace-secondary">

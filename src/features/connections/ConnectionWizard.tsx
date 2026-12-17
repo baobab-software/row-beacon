@@ -10,7 +10,6 @@ import {
 import { useState, type FormEvent } from "react";
 import {
   secondaryButton,
-  controlFocus,
 } from "../../components/ui/WorkspaceButtons";
 import {
   Feedback,
@@ -263,20 +262,14 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
               <legend className="mb-3 text-sm font-semibold">
                 Choose a database engine
               </legend>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              <div className="grid gap-2 sm:grid-cols-2">
                 {engineOptions.map((key) => {
                   const available = engineAvailable(key);
                   return (
                     <label
                       key={key}
                       aria-disabled={!available}
-                      className={`flex min-h-20 flex-col items-center justify-center gap-2 rounded-xl border px-2 py-2 text-center text-xs font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-workspace-emerald ${
-                        !available
-                          ? "cursor-not-allowed border-workspace-border bg-workspace-card opacity-50"
-                          : config.engine === key
-                            ? "cursor-pointer border-workspace-emerald bg-workspace-emerald/10"
-                            : "cursor-pointer border-workspace-border bg-workspace-card hover:bg-workspace-elevated"
-                      }`}
+                      className="workspace-choice"
                     >
                       <input
                         type="radio"
@@ -285,19 +278,24 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                         disabled={!available}
                         checked={config.engine === key}
                         onChange={() => chooseEngine(key)}
-                        className="sr-only"
                       />
-                      <img
-                        src={engines[key].logo}
-                        alt=""
-                        className="size-7 object-contain"
-                      />
-                      {engines[key].label}
-                      {!available && (
-                        <span className="text-[10px] font-medium text-workspace-muted">
-                          Coming soon
+                      <span className="grid gap-0.5">
+                        <span className="flex min-w-0 items-center gap-2 font-semibold">
+                          <img
+                            src={engines[key].logo}
+                            alt=""
+                            className="size-5 shrink-0 object-contain"
+                          />
+                          <span className="min-w-0 break-words">
+                            {engines[key].label}
+                          </span>
                         </span>
-                      )}
+                        {!available && (
+                          <span className="text-[11px] text-workspace-muted">
+                            Coming soon
+                          </span>
+                        )}
+                      </span>
                     </label>
                   );
                 })}
@@ -464,7 +462,7 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                     </Field>
                   </div>
                 )}
-                <label className="flex items-start gap-2 text-xs text-workspace-secondary">
+                <label className="workspace-choice">
                   <input
                     type="checkbox"
                     checked={
@@ -474,11 +472,10 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                     onChange={(event) =>
                       updateConfig({ readOnly: event.target.checked })
                     }
-                    className={`mt-0.5 accent-workspace-emerald ${controlFocus}`}
                   />
                   <span>Open this connection in read-only mode.</span>
                 </label>
-                <label className="flex items-start gap-2 text-xs text-workspace-secondary">
+                <label className="workspace-choice">
                   <input
                     type="checkbox"
                     checked={input.rememberPassword}
@@ -488,7 +485,6 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                         rememberPassword: event.target.checked,
                       })
                     }
-                    className={`mt-0.5 accent-workspace-emerald ${controlFocus}`}
                   />
                   <span>
                     Save password in the system credential store. If cleared,

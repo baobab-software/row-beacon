@@ -423,7 +423,7 @@ function SourceEditor({
               className={fieldControl}
             />
           </Field>
-          <label className="flex items-center gap-2">
+          <label className="workspace-choice">
             <input
               type="checkbox"
               checked={draft.table.filterByKey}

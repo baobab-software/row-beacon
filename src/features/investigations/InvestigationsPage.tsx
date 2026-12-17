@@ -1,4 +1,5 @@
 import VerificationPage from "../verification/VerificationPage";
+import { askHref } from "../ai/service";
 import { useEffect, useState } from "react";
 import { secondaryButton } from "../../components/ui/WorkspaceButtons";
 import {
@@ -196,6 +197,14 @@ export default function InvestigationsPage() {
             >
               New investigation
             </button>
+          )}
+          {item && (
+            <a
+              href={askHref("investigation", { investigationId: item.id })}
+              className={secondaryButton}
+            >
+              Ask AI
+            </a>
           )}
           {item && (
             <button

@@ -235,13 +235,13 @@ pub async fn preview_table(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunInput {
-    id: String,
-    investigation_id: Option<String>,
-    investigation_query_name: Option<String>,
+    pub(super) id: String,
+    pub(super) investigation_id: Option<String>,
+    pub(super) investigation_query_name: Option<String>,
     #[serde(default)]
-    confirmed: bool,
+    pub(super) confirmed: bool,
     #[serde(flatten)]
-    query: QueryRequest,
+    pub(super) query: QueryRequest,
 }
 
 fn requires_confirmation(sql: &str, explain: bool) -> bool {
@@ -267,6 +267,18 @@ pub async fn run_query(
     jobs: State<'_, RunningQueries>,
     input: RunInput,
 ) -> AppResult<QueryResult> {
+    let services = state.services()?;
+    let workspace = services.active_workspace_id().await?;
+    run_in_workspace(&services, &jobs, workspace, input, None).await
+}
+
+pub(super) async fn run_in_workspace(
+    services: &crate::core::state::Services,
+    jobs: &RunningQueries,
+    workspace: String,
+    input: RunInput,
+    ai_approval: Option<&str>,
+) -> AppResult<QueryResult> {
     input.query.validate()?;
     if input.investigation_id.is_none()
         && !input.confirmed
@@ -276,14 +288,12 @@ pub async fn run_query(
             "Confirm execution of this statement or script before running it.",
         ));
     }
-    let services = state.services()?;
-    let workspace = services.active_workspace_id().await?;
     let id = input.query.execution_id.clone();
     let guard = jobs.register_pending(&id, workspace.clone())?;
     let investigation = input.investigation_id.as_deref();
     let connection = if let Some(case) = investigation {
         let (connection, id) =
-            super::investigations::connection(&services, &workspace, case).await?;
+            super::investigations::connection(services, &workspace, case).await?;
         if id != input.id {
             return Err(AppError::validation(
                 "Select the associated investigation connection.",
@@ -296,6 +306,9 @@ pub async fn run_query(
             .live_connection(&workspace, &input.id)
             .await?
     };
+    if ai_approval.is_some() && investigation.is_none() {
+        connection.check_investigation_role().await?;
+    }
     jobs.attach_connection(&id, Arc::clone(&connection))?;
     let executed_at = query_library::timestamp();
     let start = Instant::now();
@@ -313,6 +326,11 @@ pub async fn run_query(
             ErrorCode::QueryCancelled,
             "The query was cancelled.",
         ))
+    } else if let Some(approval_id) = ai_approval {
+        services.ai.approve(&workspace, approval_id)?;
+        let mut query = input.query;
+        query.schema = Some("pg_catalog".into());
+        connection.execute_investigation(query).await
     } else if investigation.is_some() {
         connection.execute_investigation(input.query).await
     } else {
