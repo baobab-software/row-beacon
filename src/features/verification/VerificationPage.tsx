@@ -51,7 +51,7 @@ export default function VerificationPage({
   const [baseline, setBaseline] = useState("");
   const [followup, setFollowup] = useState("");
   const [comparison, setComparison] = useState<Comparison>();
-  const comparisonToken = useRef(0);
+  const comparisonRequest = useRef(0);
   const [error, setError] = useState<string>();
   const [progress, setProgress] = useState("");
   const [notice, setNotice] = useState<string>();
@@ -574,7 +574,7 @@ export default function VerificationPage({
               <WorkspaceSelect
                 value={baseline}
                 onChange={(event) => {
-                  comparisonToken.current += 1;
+                  comparisonRequest.current += 1;
                   setBaseline(event.target.value);
                   setComparison(undefined);
                 }}
@@ -594,7 +594,7 @@ export default function VerificationPage({
               <WorkspaceSelect
                 value={followup}
                 onChange={(event) => {
-                  comparisonToken.current += 1;
+                  comparisonRequest.current += 1;
                   setFollowup(event.target.value);
                   setComparison(undefined);
                 }}
@@ -618,13 +618,14 @@ export default function VerificationPage({
             onClick={() => {
               setError(undefined);
               setComparison(undefined);
-              const token = ++comparisonToken.current;
+              const requestId = ++comparisonRequest.current;
               void verification.compare(baseline, followup).then(
                 (result) => {
-                  if (comparisonToken.current === token) setComparison(result);
+                  if (comparisonRequest.current === requestId)
+                    setComparison(result);
                 },
                 (error) => {
-                  if (comparisonToken.current === token) failure(error);
+                  if (comparisonRequest.current === requestId) failure(error);
                 },
               );
             }}
