@@ -196,29 +196,122 @@ pub async fn save(
             format!("Status changed to {}", status.replace('_', " "))
         }
     } else {
-        sqlx::query("INSERT INTO investigations VALUES(?,?,?,?,?,?,?,?,?,?,?, ?,?,?)")
-            .bind(&id)
-            .bind(workspace)
-            .bind(input.connection_id)
-            .bind(input.title.trim())
-            .bind(input.description)
-            .bind(input.objective)
-            .bind(status)
-            .bind(input.priority.as_str())
-            .bind(input.category)
-            .bind(tags)
-            .bind(&now)
-            .bind(&now)
-            .bind((input.status == Status::Resolved).then_some(&now))
-            .bind((input.status == Status::Archived).then_some(&now))
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| AppError::storage())?;
+        insert_investigation(&mut tx, &id, workspace, input, &now, &tags).await?;
         "Investigation created".to_owned()
     };
     activity(&mut tx, &id, &changed, &now).await?;
     tx.commit().await.map_err(|_| AppError::storage())?;
     get(pool, workspace, &id).await
+}
+
+async fn insert_investigation(
+    tx: &mut Transaction<'_, Sqlite>,
+    id: &str,
+    workspace: &str,
+    input: InvestigationInput,
+    now: &str,
+    tags: &str,
+) -> AppResult<()> {
+    let status = input.status.as_str();
+    sqlx::query("INSERT INTO investigations VALUES(?,?,?,?,?,?,?,?,?,?,?, ?,?,?)")
+        .bind(id)
+        .bind(workspace)
+        .bind(input.connection_id)
+        .bind(input.title.trim())
+        .bind(input.description)
+        .bind(input.objective)
+        .bind(status)
+        .bind(input.priority.as_str())
+        .bind(input.category)
+        .bind(tags)
+        .bind(now)
+        .bind(now)
+        .bind((input.status == Status::Resolved).then_some(now))
+        .bind((input.status == Status::Archived).then_some(now))
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| AppError::storage())?;
+    Ok(())
+}
+
+pub async fn associate_automation_run(
+    pool: &SqlitePool,
+    workspace: &str,
+    case: &str,
+    run: &str,
+    connection: &str,
+    create: Option<InvestigationInput>,
+) -> AppResult<()> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|_| AppError::storage())?;
+    let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM investigations WHERE id=? AND workspace_id=? AND connection_id=? AND status<>'archived')")
+        .bind(case).bind(workspace).bind(connection).fetch_one(&mut *tx).await.map_err(|_| AppError::storage())?;
+    if !active {
+        let input = create.ok_or_else(|| {
+            AppError::validation("This investigation is unavailable on the approved connection.")
+        })?;
+        let now = timestamp();
+        insert_investigation(&mut tx, case, workspace, input, &now, "[]").await?;
+        activity(&mut tx, case, "Investigation created by automation", &now).await?;
+    }
+    sqlx::query("UPDATE verification_runs SET investigation_id=? WHERE workspace_id=? AND investigation_id IS NULL AND automation_run_id=?")
+        .bind(case).bind(workspace).bind(run).execute(&mut *tx).await.map_err(|_| AppError::storage())?;
+    tx.commit().await.map_err(|_| AppError::storage())
+}
+
+pub async fn open_automation_case(
+    pool: &SqlitePool,
+    workspace: &str,
+    incident: &str,
+    automation_run: &str,
+    input: InvestigationInput,
+) -> AppResult<Option<String>> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|_| AppError::storage())?;
+    let row = sqlx::query("SELECT investigation_id,connection_id,status FROM automation_incidents WHERE id=? AND workspace_id=?")
+        .bind(incident).bind(workspace).fetch_optional(&mut *tx).await.map_err(|_| AppError::storage())?
+        .ok_or_else(|| AppError::validation("This incident is unavailable for investigation."))?;
+    if row.get::<String, _>("status") == "dismissed" {
+        return Ok(None);
+    }
+    let connection: String = row.get("connection_id");
+    if input.connection_id.as_deref() != Some(connection.as_str()) {
+        return Err(AppError::validation(
+            "Use the incident's approved connection.",
+        ));
+    }
+    let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM connections WHERE id=? AND workspace_id=? AND engine='postgresql' AND read_only=1)")
+        .bind(&connection).bind(workspace).fetch_one(&mut *tx).await.map_err(|_| AppError::storage())?;
+    if !allowed {
+        return Err(AppError::validation("Select a saved read-only connection."));
+    }
+    let id = if let Some(existing) = row.get::<Option<String>, _>("investigation_id") {
+        existing
+    } else {
+        let id = uuid();
+        let now = timestamp();
+        insert_investigation(&mut tx, &id, workspace, input, &now, "[]").await?;
+        activity(&mut tx, &id, "Investigation created by automation", &now).await?;
+        sqlx::query(
+            "UPDATE automation_incidents SET investigation_id=? WHERE id=? AND workspace_id=?",
+        )
+        .bind(&id)
+        .bind(incident)
+        .bind(workspace)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| AppError::storage())?;
+        id
+    };
+    sqlx::query("UPDATE verification_runs SET investigation_id=? WHERE workspace_id=? AND investigation_id IS NULL
+        AND id IN (SELECT verification_run FROM automation_occurrences WHERE incident_id=? AND run_id=?)")
+        .bind(&id).bind(workspace).bind(incident).bind(automation_run).execute(&mut *tx).await.map_err(|_| AppError::storage())?;
+    tx.commit().await.map_err(|_| AppError::storage())?;
+    Ok(Some(id))
 }
 
 pub async fn remove(pool: &SqlitePool, workspace: &str, id: &str) -> AppResult<()> {
@@ -410,6 +503,42 @@ pub async fn save_entry(
     body: EntryBody,
     verify: bool,
 ) -> AppResult<String> {
+    let identity = id.map_or(EntryIdentity::New, EntryIdentity::Existing);
+    save_entry_with_identity(pool, workspace, case, identity, body, verify).await
+}
+
+enum EntryIdentity {
+    New,
+    Existing(String),
+    Automation(String),
+}
+
+pub async fn save_automation_entry(
+    pool: &SqlitePool,
+    workspace: &str,
+    case: &str,
+    id: String,
+    body: EntryBody,
+) -> AppResult<String> {
+    save_entry_with_identity(
+        pool,
+        workspace,
+        case,
+        EntryIdentity::Automation(id),
+        body,
+        false,
+    )
+    .await
+}
+
+async fn save_entry_with_identity(
+    pool: &SqlitePool,
+    workspace: &str,
+    case: &str,
+    identity: EntryIdentity,
+    body: EntryBody,
+    verify: bool,
+) -> AppResult<String> {
     let payload = serde_json::to_string(&body).map_err(|_| AppError::storage())?;
     if payload.len() > 32768 {
         return Err(AppError::validation(
@@ -437,8 +566,19 @@ pub async fn save_entry(
     }
     let now = timestamp();
     let kind = body.kind();
-    let updating = id.is_some();
-    let id = id.unwrap_or_else(uuid);
+    let updating = matches!(&identity, EntryIdentity::Existing(_));
+    let id = match identity {
+        EntryIdentity::New => uuid(),
+        EntryIdentity::Existing(id) => id,
+        EntryIdentity::Automation(id) => {
+            let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM investigation_entries WHERE id=? AND investigation_id=? AND kind=?)")
+                .bind(&id).bind(case).bind(kind).fetch_one(&mut *tx).await.map_err(|_| AppError::storage())?;
+            if exists {
+                return Ok(id);
+            }
+            id
+        }
+    };
     if updating {
         let result = sqlx::query("UPDATE investigation_entries SET body=?,updated_at=? WHERE id=? AND investigation_id=? AND kind=?")
             .bind(&payload).bind(&now).bind(&id).bind(case).bind(kind).execute(&mut *tx).await.map_err(|_| AppError::storage())?;

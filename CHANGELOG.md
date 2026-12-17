@@ -5,6 +5,18 @@ All notable changes to RowBeacon are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - Unreleased
+
+### Added
+
+- Versioned, explicitly approved PostgreSQL automation playbooks with typed parameters, conditions, dependency validation, and run timelines.
+- Local schedules with IANA time zones, missed-run policies, persisted occurrences, and optional system tray operation.
+- Verification monitoring, scoped snapshot comparisons, deduplicated incidents, linked investigations, aggregate evidence captures, evidence integrity checks, and report drafts.
+- An in-app notification centre, opt-in desktop notifications and public HTTPS webhooks with locally protected bearer tokens.
+- Approved parameterized record queries, metadata and relationship inspection, aggregate comparisons, investigation notes, observations, and masked evidence capture.
+- Workspace concurrency, execution and evidence retention, read-only step diagnostics, and signed webhook delivery.
+- On-demand AI playbook proposals and incident explanations, plus opt-in aggregate review steps through the configured v0.7.0 providers.
+
 ## [0.7.0] - Unreleased
 
 ### Added

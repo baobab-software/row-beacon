@@ -14,6 +14,7 @@ import {
   Sparkles,
   ShieldCheck,
   Table2,
+  Workflow,
 } from "lucide-react";
 import { useSyncExternalStore } from "react";
 
@@ -42,6 +43,12 @@ export const workspaceRoutes = [
     path: "/investigations",
     label: "Investigations",
     icon: ClipboardList,
+    group: "Workspace",
+  },
+  {
+    path: "/automation",
+    label: "Automation",
+    icon: Workflow,
     group: "Workspace",
   },
   {

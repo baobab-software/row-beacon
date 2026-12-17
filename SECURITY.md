@@ -38,3 +38,7 @@ Reports are generated from recorded facts and explicitly marked limitations. Fin
 Bundle import treats the ZIP as untrusted. The importer rejects traversal, absolute paths, directory entries, symlinks, special files, duplicate paths, reserved manifest mismatches, missing or unlisted entries, unsupported formats, oversized entries or archives, excessive compression ratios and checksum or size mismatches before extracting into a new isolated review directory. Imported content is never merged into the active workspace and is never executed. Review verification recomputes each file's digest and reports modified, missing or unexpected files. Bundles are not signed or encrypted; checksums establish consistency with the manifest only.
 
 Verification outcomes, evidence links and report generation never mark a finding as verified automatically. Finding verification remains an explicit user action in the investigation workspace. Every new evidence, report and bundle command is registered in the Tauri handler and the local capability allowlist, and inputs are validated in Rust against the active workspace.
+
+## Automation
+
+See the [automation threat model](docs/automation-security.md) for workflow approval, background execution, file imports, webhook destinations, and AI sharing.

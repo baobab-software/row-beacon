@@ -258,13 +258,12 @@ impl AiService {
             .as_deref()
             .map(|value| value.trim())
             .filter(|value| !value.is_empty());
-        if let Some(key) = key {
-            if key.len() > 4096
+        if let Some(key) = key
+            && (key.len() > 4096
                 || !key.bytes().all(|byte| byte.is_ascii_graphic())
-                || input.clear_key
-            {
-                return Err(AppError::validation("Enter a valid API key."));
-            }
+                || input.clear_key)
+        {
+            return Err(AppError::validation("Enter a valid API key."));
         }
         let id = input.id.unwrap_or_else(|| Uuid::new_v4().to_string());
         let revision = Uuid::new_v4().to_string();

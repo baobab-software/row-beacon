@@ -1,6 +1,6 @@
 [package]
 name = "row-beacon"
-version = "0.7.0"
+version = "0.8.0"
 description = "A multi-database desktop client by Baobab Software for exploring schemas, browsing tables, and reviewing SQL before it runs."
 authors = ["Baobab Software"]
 edition = "2024"
@@ -19,7 +19,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -30,9 +30,11 @@ tokio = { version = "1", features = ["net", "time", "sync", "macros", "rt-multi-
 futures-util = "0.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "json"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+chrono-tz = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"
 tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
 async-trait = "0.1"
 thiserror = "2"
 url = "2"
@@ -42,6 +44,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 tempfile = "3"
 sha2 = "0.10"
+hmac = "0.12"
+num-bigint = "0.4"
 hex = "0.4"
 zip = { version = "4.6", default-features = false, features = ["deflate"] }
 printpdf = { version = "0.13", default-features = false }

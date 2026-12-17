@@ -22,20 +22,59 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::new())
         .manage(RunningQueries::default())
         .manage(commands::export::Exports::default())
         .setup(|app| {
+            #[cfg(desktop)]
+            if commands::automation::setup_tray(app).is_err() {
+                tracing::warn!("system tray is unavailable");
+            }
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<AppState>();
-                if let Err(error) = state.initialize(&handle).await {
-                    tracing::error!(code = error.code.as_str(), "startup failed");
+                match state.initialize(&handle).await {
+                    Ok(services) => {
+                        tauri::async_runtime::spawn(features::automation::delivery::run(
+                            services.clone(),
+                            handle.clone(),
+                        ));
+                        features::automation::schedule::run(services).await;
+                    }
+                    Err(error) => tracing::error!(code = error.code.as_str(), "startup failed"),
                 }
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::automation::automation_playbooks,
+            commands::automation::automation_versions,
+            commands::automation::automation_save,
+            commands::automation::automation_state,
+            commands::automation::automation_approve,
+            commands::automation::automation_run,
+            commands::automation::automation_test_step,
+            commands::automation::automation_policy,
+            commands::automation::automation_cancel,
+            commands::automation::automation_runs,
+            commands::automation::automation_timeline,
+            commands::automation::automation_incidents,
+            commands::automation::automation_update_incident,
+            commands::automation::automation_notifications,
+            commands::automation::automation_mark_read,
+            commands::automation::automation_paused,
+            commands::automation::automation_schedules,
+            commands::automation::automation_save_schedule,
+            commands::automation::automation_schedule_state,
+            commands::automation::automation_propose,
+            commands::automation::automation_explain_incident,
+            commands::automation::automation_validate,
+            commands::automation::automation_notification_preferences,
+            commands::automation::automation_webhook,
+            commands::automation::automation_webhook_history,
+            commands::automation::automation_test_webhook,
+            commands::automation::automation_background,
             commands::ai::ai_configurations,
             commands::ai::ai_save_configuration,
             commands::ai::ai_remove_configuration,
@@ -168,13 +207,15 @@ pub fn run() {
             let handles = handle.try_state::<AppState>().and_then(|state| {
                 state.services().ok().map(|services| {
                     (
+                        Arc::clone(&services.automation),
                         Arc::clone(&services.connections),
                         Arc::clone(&services.storage),
                     )
                 })
             });
-            if let Some((connections, storage)) = handles {
+            if let Some((automation, connections, storage)) = handles {
                 tauri::async_runtime::block_on(async move {
+                    automation.shutdown().await;
                     connections.shutdown().await;
                     storage.close().await;
                 });

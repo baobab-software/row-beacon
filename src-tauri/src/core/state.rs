@@ -48,7 +48,9 @@ pub struct StartupStage {
 }
 
 pub struct Services {
-    pub ai: crate::features::ai::service::AiService,
+    pub ai: Arc<crate::features::ai::service::AiService>,
+    pub automation: Arc<crate::features::automation::engine::Automation>,
+    pub credentials: Arc<CredentialManager>,
     pub storage: Arc<Storage>,
     pub workspaces: Arc<WorkspaceService>,
     pub settings: Arc<SettingsService>,
@@ -136,6 +138,8 @@ impl AppState {
 
         emit(app, "migrations", "Opening local database", "active");
         let storage = Arc::new(Storage::open(&data_dir.join("rowbeacon.db")).await?);
+        let automation =
+            Arc::new(crate::features::automation::engine::Automation::open(&storage).await?);
         emit(app, "migrations", "Local database ready", "complete");
 
         emit(app, "workspace", "Loading active workspace", "active");
@@ -179,7 +183,11 @@ impl AppState {
 
         emit(app, "ready", "Application ready", "complete");
         Ok(Services {
-            ai: crate::features::ai::service::AiService::new(credentials)?,
+            automation,
+            ai: Arc::new(crate::features::ai::service::AiService::new(
+                credentials.clone(),
+            )?),
+            credentials,
             storage,
             workspaces,
             settings,

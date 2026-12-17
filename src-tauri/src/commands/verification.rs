@@ -490,26 +490,12 @@ pub async fn verification_delete_snapshot(
     Ok(())
 }
 
-#[derive(Serialize)]
-pub struct DatasetChange {
-    key: String,
-    columns: Vec<String>,
-}
-
-#[derive(Serialize)]
-pub struct DatasetDifference {
-    added: Vec<String>,
-    missing: Vec<String>,
-    changed: Vec<DatasetChange>,
-    unchanged: usize,
-}
-
 #[tauri::command]
 pub async fn verification_compare_snapshots(
     state: State<'_, AppState>,
     baseline: String,
     followup: String,
-) -> AppResult<DatasetDifference> {
+) -> AppResult<verification::DatasetDifference> {
     if baseline == followup {
         return Err(AppError::validation("Choose two different snapshots."));
     }
@@ -517,67 +503,7 @@ pub async fn verification_compare_snapshots(
     let pool = services.storage.pool();
     let (old_spec, old) = verification::snapshot(pool, &workspace, &baseline).await?;
     let (new_spec, new) = verification::snapshot(pool, &workspace, &followup).await?;
-    if old.truncated
-        || new.truncated
-        || old_spec.connection_id != new_spec.connection_id
-        || old_spec.database != new_spec.database
-        || old_spec.schema != new_spec.schema
-        || old_spec.table != new_spec.table
-        || old_spec.key_column != new_spec.key_column
-        || old_spec.columns != new_spec.columns
-        || old.filter_key(&old_spec) != new.filter_key(&new_spec)
-        || old.key_type != new.key_type
-        || old.column_types != new.column_types
-    {
-        return Err(AppError::validation(
-            "Compare complete snapshots from the same source, key, key filter and ordered column mappings.",
-        ));
-    }
-    let old_key_type = old.key_type.clone();
-    let mapping = |rows: verification::SnapshotData| -> AppResult<std::collections::BTreeMap<String, Vec<Option<String>>>> {
-        let mut map = std::collections::BTreeMap::new();
-        for mut row in rows.rows {
-            if row.len() != old_spec.columns.len() + 1 { return Err(AppError::storage()); }
-            let key = row.remove(0).ok_or_else(AppError::storage)?;
-            let key = comparison::canonical_key(&old_key_type, key);
-            if map.insert(key, row).is_some() { return Err(AppError::validation("Snapshot keys are not uniquely represented.")); }
-        }
-        Ok(map)
-    };
-    let old = mapping(old)?;
-    let new = mapping(new)?;
-    let mut difference = DatasetDifference {
-        added: vec![],
-        missing: vec![],
-        changed: vec![],
-        unchanged: 0,
-    };
-    for (key, before) in &old {
-        if let Some(after) = new.get(key) {
-            let columns = old_spec
-                .columns
-                .iter()
-                .zip(before.iter().zip(after))
-                .filter_map(|(column, (old, new))| (old != new).then_some(column.clone()))
-                .collect::<Vec<_>>();
-            if columns.is_empty() {
-                difference.unchanged += 1;
-            } else {
-                difference.changed.push(DatasetChange {
-                    key: key.clone(),
-                    columns,
-                });
-            }
-        } else {
-            difference.missing.push(key.clone());
-        }
-    }
-    difference.added = new
-        .keys()
-        .filter(|key| !old.contains_key(*key))
-        .cloned()
-        .collect();
-    Ok(difference)
+    verification::compare_snapshot_data(&old_spec, old, &new_spec, new)
 }
 
 async fn resolve_source(

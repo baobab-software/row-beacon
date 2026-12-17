@@ -1,5 +1,10 @@
+import {
+  automation,
+  type Notification,
+  time,
+} from "../../features/automation/service";
 import { Bell, CircleHelp, Moon, Sun, type LucideIcon } from "lucide-react";
-import { useState, type MouseEvent } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { settingsHref } from "../../features/settings/settingsModel";
 import { workspaceHref } from "../../features/workspace/navigation";
 import type { WorkspaceTheme } from "../../features/workspace/useWorkspaceTheme";
@@ -55,8 +60,28 @@ export function HeaderActions({
 }) {
   const [panel, setPanel] = useState<"notifications" | "help">();
   const [readNotice, setReadNotice] = useState<string>();
+  const [notifications, setNotifications] = useState<Notification[]>([]);
+  useEffect(() => {
+    let live = true;
+    function refresh() {
+      void automation.notifications().then(
+        (entries) => {
+          if (live) setNotifications(entries);
+        },
+        () => {},
+      );
+    }
+    refresh();
+    const timer = window.setInterval(refresh, 5000);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+    };
+  }, [panel]);
   const dark = theme === "dark";
-  const unread = Boolean(notice && notice !== readNotice);
+  const unread =
+    Boolean(notice && notice !== readNotice) ||
+    notifications.some((entry) => entry.readAt == null);
 
   function followHelpLink(event: MouseEvent<HTMLAnchorElement>) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
@@ -95,9 +120,42 @@ export function HeaderActions({
           title="Notifications"
           close={() => setPanel(undefined)}
         >
-          <p className="p-4 text-sm text-workspace-secondary">
-            {notice ?? "You’re all caught up."}
-          </p>
+          <div className="grid gap-3 p-4">
+            {notice && (
+              <p className="text-sm text-workspace-secondary">{notice}</p>
+            )}
+            {!notice && !notifications.length && (
+              <p className="text-sm text-workspace-secondary">
+                You’re all caught up.
+              </p>
+            )}
+            {notifications.slice(0, 5).map((entry) => (
+              <a
+                key={entry.id}
+                className={secondaryButton}
+                href={
+                  entry.incidentId
+                    ? `#/automation?view=Incidents&incident=${entry.incidentId}`
+                    : entry.runId
+                      ? `#/automation?view=History&run=${entry.runId}`
+                      : "#/automation?view=Notifications"
+                }
+                onClick={(event) => {
+                  followHelpLink(event);
+                  void automation.markRead(entry.id).catch(() => {});
+                }}
+              >
+                {entry.event.replace(/[._]/g, " ")} · {time(entry.createdAt)}
+              </a>
+            ))}
+            <a
+              className={secondaryButton}
+              href="#/automation?view=Notifications"
+              onClick={followHelpLink}
+            >
+              All automation notifications
+            </a>
+          </div>
         </WorkspaceDialog>
       )}
       {panel === "help" && (

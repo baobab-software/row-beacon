@@ -64,6 +64,14 @@ pub trait DatabaseConnection: Send + Sync {
     async fn comparison_rows(
         &self,
         spec: &crate::features::comparison::DatasetSpec,
+    ) -> AppResult<crate::features::comparison::DatasetRows> {
+        self.comparison_rows_limited(spec, crate::features::comparison::MAX_ROWS)
+            .await
+    }
+    async fn comparison_rows_limited(
+        &self,
+        spec: &crate::features::comparison::DatasetSpec,
+        limit: usize,
     ) -> AppResult<crate::features::comparison::DatasetRows>;
     async fn detect_anomalies(
         &self,

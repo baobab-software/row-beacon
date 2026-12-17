@@ -8,9 +8,7 @@ import {
   Save,
 } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import {
-  secondaryButton,
-} from "../../components/ui/WorkspaceButtons";
+import { secondaryButton } from "../../components/ui/WorkspaceButtons";
 import {
   Feedback,
   Field,
