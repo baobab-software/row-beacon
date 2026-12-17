@@ -38,6 +38,7 @@ const VerificationPage = lazy(() => import("../verification/VerificationPage"));
 const InvestigationsPage = lazy(
   () => import("../investigations/InvestigationsPage"),
 );
+const AutomationPage = lazy(() => import("../automation/AutomationPage"));
 const AskDataPage = lazy(() => import("../ai/AskDataPage"));
 const EvidencePage = lazy(() => import("../evidence/EvidencePage"));
 const ReportsPage = lazy(() => import("../reports/ReportsPage"));
@@ -284,6 +285,9 @@ export function WorkspacePage({
           )}
           {route.path === "/data-explorer" && <DataExplorerPage />}
           {route.path === "/investigations" && <InvestigationsPage />}
+          {route.path === "/automation" && (
+            <AutomationPage key={data.workspace.id} />
+          )}
           {route.path === "/verification" && <VerificationPage />}
           {route.path === "/evidence" && <EvidencePage />}
           {route.path === "/reports" && <ReportsPage />}

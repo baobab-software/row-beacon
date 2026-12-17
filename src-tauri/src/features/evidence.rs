@@ -710,6 +710,16 @@ async fn store_evidence(
     workspace: &str,
     new: NewEvidence,
 ) -> AppResult<EvidenceItem> {
+    store_evidence_with_identity(pool, data_dir, workspace, new, None).await
+}
+
+async fn store_evidence_with_identity(
+    pool: &SqlitePool,
+    data_dir: &Path,
+    workspace: &str,
+    new: NewEvidence,
+    identity: Option<String>,
+) -> AppResult<EvidenceItem> {
     validate_title(&new.title, &new.description)?;
     if workspace.is_empty()
         || workspace.len() > 128
@@ -740,7 +750,9 @@ async fn store_evidence(
     } else {
         new.captured_at.clone()
     };
-    let id = uuid::Uuid::new_v4().to_string();
+    let id = identity
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let content_hash = sha256_hex(&new.bytes);
     let byte_length = new.bytes.len() as i64;
     let extension = if new.media_type == "application/json" {
@@ -754,6 +766,13 @@ async fn store_evidence(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| AppError::storage())?;
+    if identity.is_some() && sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT 1 FROM evidence_items WHERE workspace_id=? AND id=? AND deleted_at IS NULL)",
+    ).bind(workspace).bind(&id).fetch_one(&mut *tx).await.map_err(|_| AppError::storage())?
+    {
+        tx.rollback().await.map_err(|_| AppError::storage())?;
+        return get_item(pool,workspace,&id).await;
+    }
     if let Some(investigation) = &new.investigation_id {
         let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM investigations WHERE id=? AND workspace_id=? AND status<>'archived')")
             .bind(investigation)
@@ -788,6 +807,18 @@ async fn store_evidence(
         return Err(AppError::validation(
             "Managed evidence storage is full. Delete unused evidence or remove bundles before capturing more.",
         ));
+    }
+    if identity.is_some() {
+        let (used, limit): (i64, i64) = sqlx::query_as("SELECT
+            (SELECT COALESCE(SUM(content_size),0) FROM evidence_items WHERE workspace_id=? AND capture_method IN ('automation_verification_summary','automation_database_records') AND deleted_at IS NULL),
+            coalesce((SELECT evidence_limit_mib FROM automation_policy WHERE workspace_id=?),128) * 1048576")
+            .bind(workspace).bind(workspace).fetch_one(&mut *tx).await.map_err(|_| AppError::storage())?;
+        if used + byte_length > limit {
+            return Err(AppError::new(
+                crate::core::errors::ErrorCode::EvidenceQuotaReached,
+                "Automation reached its evidence storage limit.",
+            ));
+        }
     }
     let reference = next_reference(&mut tx, workspace, "evidence", "RB-EV").await?;
     let integrity = IntegrityStatus::Verified;
@@ -874,6 +905,99 @@ async fn store_evidence(
         return Err(AppError::storage());
     }
     get_item(pool, workspace, &id).await
+}
+
+pub struct AutomationEvidence<'a> {
+    pub investigation: &'a str,
+    pub verification_run: &'a str,
+    pub automation_run: &'a str,
+    pub playbook: &'a str,
+    pub version: i64,
+    pub step: &'a str,
+}
+
+pub async fn capture_automation_summary(
+    pool: &SqlitePool,
+    data_dir: &Path,
+    workspace: &str,
+    capture: AutomationEvidence<'_>,
+) -> AppResult<EvidenceItem> {
+    let case = crate::features::investigations::get(pool, workspace, capture.investigation).await?;
+    let run = crate::features::verification::run(pool, workspace, capture.verification_run).await?;
+    if case.connection_id.as_deref() != Some(run.config.connection_id.as_str())
+        || case.status == "archived"
+    {
+        return Err(AppError::validation(
+            "Choose an active investigation on the verification connection.",
+        ));
+    }
+    let outcome = run
+        .result
+        .as_ref()
+        .ok_or_else(|| AppError::validation("Only completed verifications can be captured."))?;
+    let now = timestamp();
+    let digest = sha256_hex(
+        canonical_bytes(&json!([
+            workspace,
+            capture.automation_run,
+            capture.step,
+            capture.verification_run
+        ]))?
+        .as_slice(),
+    );
+    let id = uuid::Uuid::parse_str(&digest[..32])
+        .map_err(|_| AppError::internal())?
+        .to_string();
+    let bytes = canonical_bytes(&json!({
+        "evidenceType": "verification_result",
+        "formatVersion": FORMAT_VERSION,
+        "capturedAt": now,
+        "provenance": {
+            "kind": "captured_by_rowbeacon",
+            "automationRunId": capture.automation_run, "playbookId": capture.playbook,
+            "playbookVersion": capture.version, "stepId": capture.step,
+            "verificationExecutionId": run.id, "ruleVersion": run.version,
+            "connectionId": run.config.connection_id, "database": run.config.database,
+            "schema": run.config.schema, "table": run.config.table,
+        },
+        "content": {
+            "captureScope": "verification_summary",
+            "outcome": outcome.outcome, "evaluated": outcome.evaluated, "violations": outcome.violations,
+        }
+    }))?;
+    store_evidence_with_identity(
+        pool,
+        data_dir,
+        workspace,
+        NewEvidence {
+            investigation_id: Some(capture.investigation.into()),
+            evidence_type: EvidenceType::VerificationResult,
+            title: "Automated verification summary".into(),
+            description: "Aggregate verification outcome with record identifiers omitted.".into(),
+            provenance_kind: ProvenanceKind::CapturedByRowbeacon,
+            connection_id: Some(run.config.connection_id),
+            source_database: Some(run.config.database),
+            source_schema: Some(run.config.schema),
+            source_object: Some(run.config.table),
+            source_records: None,
+            query_execution_id: None,
+            verification_execution_id: Some(run.id),
+            rule_version: Some(run.version),
+            capture_method: "automation_verification_summary".into(),
+            captured_at: now,
+            source_event_at: run.finished_at,
+            record_count: 1,
+            sensitivity: Sensitivity::Internal,
+            redaction_status: RedactionStatus::NotApplicable,
+            redaction_method: None,
+            truncation_status: TruncationStatus::Complete,
+            derived_from: None,
+            media_type: "application/json".into(),
+            bytes,
+        },
+        Some(id),
+    )
+    .await
 }
 
 pub async fn capture_query_result(
@@ -1259,23 +1383,63 @@ pub async fn delete_evidence(
     workspace: &str,
     id: &str,
 ) -> AppResult<()> {
+    remove_evidence(pool, data_dir, workspace, id, None).await
+}
+
+pub async fn expire_automation_evidence(
+    pool: &SqlitePool,
+    data_dir: &Path,
+    workspace: &str,
+    id: &str,
+    at: i64,
+) -> AppResult<()> {
+    remove_evidence(pool, data_dir, workspace, id, Some(at)).await
+}
+
+async fn remove_evidence(
+    pool: &SqlitePool,
+    data_dir: &Path,
+    workspace: &str,
+    id: &str,
+    expiry: Option<i64>,
+) -> AppResult<()> {
     let item = get_item(pool, workspace, id).await?;
     if item.deleted_at.is_some() {
-        return Err(AppError::validation("Evidence is already deleted."));
+        return if expiry.is_some() {
+            Ok(())
+        } else {
+            Err(AppError::validation("Evidence is already deleted."))
+        };
     }
-    let relative: Option<String> = sqlx::query_scalar(
-        "SELECT relative_path FROM evidence_contents WHERE evidence_id=? AND workspace_id=?",
-    )
-    .bind(id)
-    .bind(workspace)
-    .fetch_optional(pool)
-    .await
-    .map_err(|_| AppError::storage())?;
     let now = timestamp();
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| AppError::storage())?;
+    if let Some(at) = expiry {
+        let eligible: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM evidence_items e JOIN automation_policy p ON p.workspace_id=e.workspace_id WHERE e.workspace_id=? AND e.id=?
+            AND e.capture_method IN ('automation_verification_summary','automation_database_records') AND e.deleted_at IS NULL
+            AND unixepoch(e.captured_at) < ? - 86400 * p.evidence_days AND NOT EXISTS(SELECT 1 FROM evidence_references r WHERE r.evidence_id=e.id)
+            AND NOT EXISTS(SELECT 1 FROM report_evidence_links r WHERE r.evidence_id=e.id)
+            AND NOT EXISTS(SELECT 1 FROM evidence_derivations d WHERE d.source_id=e.id))")
+            .bind(workspace).bind(id).bind(at).fetch_one(&mut *tx).await.map_err(|_| AppError::storage())?;
+        if !eligible {
+            return Ok(());
+        }
+    }
+    let reason = if expiry.is_some() {
+        "Automation evidence expired under the workspace retention policy."
+    } else {
+        "Evidence deleted at user request."
+    };
+    let relative: Option<String> = sqlx::query_scalar(
+        "SELECT relative_path FROM evidence_contents WHERE evidence_id=? AND workspace_id=?",
+    )
+    .bind(id)
+    .bind(workspace)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| AppError::storage())?;
     sqlx::query("UPDATE evidence_items SET deleted_at=?,last_integrity_status='missing',last_checked_at=?,updated_at=? WHERE workspace_id=? AND id=?")
         .bind(&now)
         .bind(&now)
@@ -1291,7 +1455,7 @@ pub async fn delete_evidence(
         id,
         "deleted",
         &now,
-        Some(json!({"retainedReferences": true})),
+        Some(json!({"retainedReferences": true, "reason": reason})),
     )
     .await?;
     let report = IntegrityReport {
@@ -1301,15 +1465,9 @@ pub async fn delete_evidence(
         actual_hash: None,
         content_size: None,
         checked_at: now,
-        notes: Some("Evidence deleted at user request.".to_owned()),
+        notes: Some(reason.to_owned()),
     };
-    record_integrity_check(
-        &mut tx,
-        workspace,
-        &report,
-        "Evidence deleted at user request.",
-    )
-    .await?;
+    record_integrity_check(&mut tx, workspace, &report, reason).await?;
     tx.commit().await.map_err(|_| AppError::storage())?;
     if let Some(relative) = relative {
         let path = resolve_managed(data_dir, &relative)?;
@@ -2015,6 +2173,24 @@ pub async fn capture_database_records(
     workspace: &str,
     input: CaptureRecordsInput,
 ) -> AppResult<EvidenceItem> {
+    capture_records(pool, data_dir, workspace, input, None).await
+}
+
+pub struct AutomationRecordProvenance<'a> {
+    pub run: &'a str,
+    pub playbook: &'a str,
+    pub version: i64,
+    pub step: &'a str,
+    pub masked_columns: &'a [String],
+}
+
+pub async fn capture_records(
+    pool: &SqlitePool,
+    data_dir: &Path,
+    workspace: &str,
+    input: CaptureRecordsInput,
+    automation: Option<AutomationRecordProvenance<'_>>,
+) -> AppResult<EvidenceItem> {
     validate_title(&input.title, &input.description)?;
     validate_counts(&input.columns, &input.rows)?;
     if input.table.trim().is_empty()
@@ -2028,7 +2204,7 @@ pub async fn capture_database_records(
     let now = timestamp();
     let columns = serde_json::to_value(&input.columns).map_err(|_| AppError::storage())?;
     let rows = serde_json::to_value(&input.rows).map_err(|_| AppError::storage())?;
-    let envelope = json!({
+    let mut envelope = json!({
         "evidenceType": EvidenceType::DatabaseRecords.as_str(),
         "formatVersion": FORMAT_VERSION,
         "capturedAt": now,
@@ -2045,13 +2221,30 @@ pub async fn capture_database_records(
             "truncated": input.truncated,
         },
     });
+    let mut masked = false;
+    let identity = if let Some(automation) = automation {
+        masked = !automation.masked_columns.is_empty();
+        envelope["provenance"]["automationRunId"] = json!(automation.run);
+        envelope["provenance"]["playbookId"] = json!(automation.playbook);
+        envelope["provenance"]["playbookVersion"] = json!(automation.version);
+        envelope["provenance"]["stepId"] = json!(automation.step);
+        envelope["content"]["maskedColumns"] = json!(automation.masked_columns);
+        Some(crate::features::automation::repository::effect_id(&[
+            workspace,
+            automation.run,
+            automation.step,
+            &input.investigation_id,
+        ])?)
+    } else {
+        None
+    };
     let bytes = canonical_bytes(&envelope)?;
     if bytes.len() > MAX_CONTENT_BYTES {
         return Err(AppError::validation(
             "The selected records exceed the 4 MiB evidence capture limit.",
         ));
     }
-    store_evidence(
+    store_evidence_with_identity(
         pool,
         data_dir,
         workspace,
@@ -2069,13 +2262,22 @@ pub async fn capture_database_records(
             query_execution_id: None,
             verification_execution_id: None,
             rule_version: None,
-            capture_method: "database_records_capture".to_owned(),
+            capture_method: if identity.is_some() {
+                "automation_database_records"
+            } else {
+                "database_records_capture"
+            }
+            .to_owned(),
             captured_at: now,
             source_event_at: None,
             record_count: input.rows.len() as i64,
             sensitivity: input.sensitivity,
-            redaction_status: RedactionStatus::None,
-            redaction_method: None,
+            redaction_status: if masked {
+                RedactionStatus::Redacted
+            } else {
+                RedactionStatus::None
+            },
+            redaction_method: masked.then(|| "Column masking before storage".to_owned()),
             truncation_status: if input.truncated {
                 TruncationStatus::Truncated
             } else {
@@ -2085,6 +2287,7 @@ pub async fn capture_database_records(
             media_type: "application/json".to_owned(),
             bytes,
         },
+        identity,
     )
     .await
 }

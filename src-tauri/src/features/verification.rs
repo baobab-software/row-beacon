@@ -449,7 +449,8 @@ pub async fn runs(
     let cutoff = (chrono::Utc::now() - chrono::Duration::minutes(10))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     sqlx::query("UPDATE verification_runs SET status='failed',finished_at=?,error='Verification ended without a completed result.'
-        WHERE workspace_id=? AND status='running' AND started_at < ? AND id NOT IN (SELECT value FROM json_each(?))")
+        WHERE workspace_id=? AND status='running' AND started_at < ? AND id NOT IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS(SELECT 1 FROM automation_runs a WHERE a.id=verification_runs.automation_run_id AND a.status='running')")
         .bind(timestamp()).bind(workspace).bind(cutoff).bind(active).execute(&mut *tx).await.map_err(|_| AppError::storage())?;
     tx.commit().await.map_err(|_| AppError::storage())?;
     let before_started_at = before.map(|cursor| cursor.0);
@@ -487,6 +488,18 @@ pub async fn start(
     investigation: Option<&str>,
     suite: Option<&str>,
 ) -> AppResult<()> {
+    start_with_automation(pool, workspace, rule, id, investigation, suite, None).await
+}
+
+pub async fn start_with_automation(
+    pool: &SqlitePool,
+    workspace: &str,
+    rule: &Rule,
+    id: &str,
+    investigation: Option<&str>,
+    suite: Option<&str>,
+    automation: Option<&str>,
+) -> AppResult<()> {
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -519,8 +532,8 @@ pub async fn start(
             "Delete unused runs to free verification storage.",
         ));
     }
-    sqlx::query("INSERT INTO verification_runs(id,workspace_id,rule_id,version,investigation_id,suite_id,started_at,status) VALUES(?,?,?,?,?,?,?,'running')")
-        .bind(id).bind(workspace).bind(&rule.id).bind(rule.version).bind(investigation).bind(suite).bind(timestamp()).execute(&mut *tx).await.map_err(|_| AppError::storage())?;
+    sqlx::query("INSERT INTO verification_runs(id,workspace_id,rule_id,version,investigation_id,suite_id,started_at,status,automation_run_id) VALUES(?,?,?,?,?,?,?,'running',?)")
+        .bind(id).bind(workspace).bind(&rule.id).bind(rule.version).bind(investigation).bind(suite).bind(timestamp()).bind(automation).execute(&mut *tx).await.map_err(|_| AppError::storage())?;
     tx.commit().await.map_err(|_| AppError::storage())?;
     Ok(())
 }
@@ -791,7 +804,25 @@ pub async fn save_snapshot(
     spec: &SnapshotSpec,
     data: &SnapshotData,
 ) -> AppResult<String> {
-    let id = uuid::Uuid::new_v4().to_string();
+    save_snapshot_with_id(
+        pool,
+        workspace,
+        investigation,
+        spec,
+        data,
+        uuid::Uuid::new_v4().to_string(),
+    )
+    .await
+}
+
+pub async fn save_snapshot_with_id(
+    pool: &SqlitePool,
+    workspace: &str,
+    investigation: Option<&str>,
+    spec: &SnapshotSpec,
+    data: &SnapshotData,
+    id: String,
+) -> AppResult<String> {
     let source = serde_json::to_string(spec).map_err(|_| AppError::storage())?;
     let payload = serde_json::to_string(data).map_err(|_| AppError::storage())?;
     let mut tx = pool
@@ -814,6 +845,17 @@ pub async fn save_snapshot(
                 "Choose an active investigation using this connection.",
             ));
         }
+    }
+    let stored: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM verification_snapshots WHERE workspace_id=? AND id=?)",
+    )
+    .bind(workspace)
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| AppError::storage())?;
+    if stored {
+        return Ok(id);
     }
     let (count, used): (i64, i64) = sqlx::query_as("SELECT count(*),coalesce(sum(length(CAST(payload AS BLOB))),0) FROM verification_snapshots WHERE workspace_id=?")
         .bind(workspace).fetch_one(&mut *tx).await.map_err(|_| AppError::storage())?;
@@ -985,4 +1027,94 @@ pub(crate) mod tests {
                 .is_err()
         );
     }
+}
+
+#[derive(Serialize)]
+pub struct DatasetChange {
+    key: String,
+    columns: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct DatasetDifference {
+    pub added: Vec<String>,
+    pub missing: Vec<String>,
+    pub changed: Vec<DatasetChange>,
+    pub unchanged: usize,
+}
+
+pub fn compare_snapshot_data(
+    old_spec: &SnapshotSpec,
+    old: SnapshotData,
+    new_spec: &SnapshotSpec,
+    new: SnapshotData,
+) -> AppResult<DatasetDifference> {
+    if old.truncated
+        || new.truncated
+        || old_spec.connection_id != new_spec.connection_id
+        || old_spec.database != new_spec.database
+        || old_spec.schema != new_spec.schema
+        || old_spec.table != new_spec.table
+        || old_spec.key_column != new_spec.key_column
+        || old_spec.columns != new_spec.columns
+        || old.filter_key(old_spec) != new.filter_key(new_spec)
+        || old.key_type != new.key_type
+        || old.column_types != new.column_types
+    {
+        return Err(AppError::validation(
+            "Compare complete snapshots from the same source, key, key filter and ordered column mappings.",
+        ));
+    }
+    let old_key_type = old.key_type.clone();
+    let mapping =
+        |rows: SnapshotData| -> AppResult<std::collections::BTreeMap<String, Vec<Option<String>>>> {
+            let mut map = std::collections::BTreeMap::new();
+            for mut row in rows.rows {
+                if row.len() != old_spec.columns.len() + 1 {
+                    return Err(AppError::storage());
+                }
+                let key = row.remove(0).ok_or_else(AppError::storage)?;
+                let key = crate::features::comparison::canonical_key(&old_key_type, key);
+                if map.insert(key, row).is_some() {
+                    return Err(AppError::validation(
+                        "Snapshot keys are not uniquely represented.",
+                    ));
+                }
+            }
+            Ok(map)
+        };
+    let old = mapping(old)?;
+    let new = mapping(new)?;
+    let mut difference = DatasetDifference {
+        added: vec![],
+        missing: vec![],
+        changed: vec![],
+        unchanged: 0,
+    };
+    for (key, before) in &old {
+        if let Some(after) = new.get(key) {
+            let columns = old_spec
+                .columns
+                .iter()
+                .zip(before.iter().zip(after))
+                .filter_map(|(column, (old, new))| (old != new).then_some(column.clone()))
+                .collect::<Vec<_>>();
+            if columns.is_empty() {
+                difference.unchanged += 1;
+            } else {
+                difference.changed.push(DatasetChange {
+                    key: key.clone(),
+                    columns,
+                });
+            }
+        } else {
+            difference.missing.push(key.clone());
+        }
+    }
+    difference.added = new
+        .keys()
+        .filter(|key| !old.contains_key(*key))
+        .cloned()
+        .collect();
+    Ok(difference)
 }

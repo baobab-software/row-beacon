@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod anomalies;
+pub mod automation;
 pub mod bundle;
 pub mod connections;
 pub mod evidence;

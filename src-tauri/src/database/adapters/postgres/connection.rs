@@ -1592,12 +1592,14 @@ impl DatabaseConnection for PostgresConnection {
         .await
     }
 
-    async fn comparison_rows(
+    async fn comparison_rows_limited(
         &self,
         spec: &crate::features::comparison::DatasetSpec,
+        limit: usize,
     ) -> AppResult<crate::features::comparison::DatasetRows> {
-        use crate::features::comparison::{DatasetRows, MAX_COLUMNS, MAX_KEY_CHARS, MAX_ROWS};
+        use crate::features::comparison::{DatasetRows, MAX_COLUMNS, MAX_ROWS};
         spec.validate(MAX_COLUMNS)?;
+        let limit = limit.clamp(1, MAX_ROWS);
         let outcome = tokio::time::timeout(Duration::from_secs(21), async {
             self.check_investigation_role().await?;
             let pool = self.pool_for(Some(&spec.database)).await?;
@@ -1643,7 +1645,7 @@ impl DatabaseConnection for PostgresConnection {
             };
             let sql = format!(
                 "SELECT ARRAY[{values}] FROM ONLY {source}{key_filter} ORDER BY {key} LIMIT {}",
-                MAX_ROWS + 1
+                limit + 1
             );
             let mut query = sqlx::query_scalar(&sql);
             if let Some(value) = &spec.key_filter {
@@ -1652,8 +1654,8 @@ impl DatabaseConnection for PostgresConnection {
             let mut rows: Vec<Vec<Option<String>>> =
                 query.fetch_all(&mut *tx).await.map_err(errors::query)?;
             let _ = tx.rollback().await;
-            let mut truncated = rows.len() > MAX_ROWS;
-            rows.truncate(MAX_ROWS);
+            let mut truncated = rows.len() > limit;
+            rows.truncate(limit);
             rows.retain(|row| {
                 let keep = row.first().is_some_and(Option::is_some)
                     && row
@@ -1665,7 +1667,6 @@ impl DatabaseConnection for PostgresConnection {
                 }
                 keep
             });
-            let _ = MAX_KEY_CHARS;
             Ok::<_, AppError>(DatasetRows {
                 key_type,
                 column_types,
