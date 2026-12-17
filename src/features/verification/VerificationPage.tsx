@@ -55,16 +55,17 @@ export default function VerificationPage({
   const [error, setError] = useState<string>();
   const [progress, setProgress] = useState("");
   const [notice, setNotice] = useState<string>();
+  const historyGeneration = useRef(0);
   const running = useRef(false);
   const operation = useRef<string | undefined>(undefined);
   const interrupted = useRef(false);
   const current = runs.find(({ id }) => id === selected?.id) ?? selected;
-  const selectedCase = cases.find(({ id }) => id === caseId);
+  const activeInvestigation = cases.find(({ id }) => id === investigationId);
   const candidates = rules.filter(
     (rule) =>
       (!investigationId ||
-        !selectedCase ||
-        selectedCase.connectionId === rule.config.connectionId) &&
+        !activeInvestigation ||
+        activeInvestigation.connectionId === rule.config.connectionId) &&
       rule.config.name.toLowerCase().includes(filter.toLowerCase()),
   );
 
@@ -86,6 +87,8 @@ export default function VerificationPage({
       ([definitions, history, groups, cases]) => {
         if (live) {
           setRules(definitions);
+          historyGeneration.current += 1;
+          setLoadingHistory(false);
           setRuns(history);
           setHistoryMore(history.length >= 100);
           setSuites(groups);
@@ -116,21 +119,23 @@ export default function VerificationPage({
     if (loadingHistory) return;
     const last = runs[runs.length - 1];
     if (!last) return;
+    const generation = historyGeneration.current;
     setLoadingHistory(true);
     try {
       const older = await verification.runs(investigationId, {
         startedAt: last.startedAt,
         id: last.id,
       });
+      if (historyGeneration.current !== generation) return;
       setRuns((list) => {
         const seen = new Set(list.map((run) => run.id));
         return [...list, ...older.filter((run) => !seen.has(run.id))];
       });
       setHistoryMore(older.length >= 100);
     } catch (error) {
-      failure(error);
+      if (historyGeneration.current === generation) failure(error);
     } finally {
-      setLoadingHistory(false);
+      if (historyGeneration.current === generation) setLoadingHistory(false);
     }
   }
 
@@ -150,7 +155,7 @@ export default function VerificationPage({
           !rule?.enabled ||
           rule.archived ||
           (investigationId &&
-            selectedCase?.connectionId !== rule.config.connectionId)
+            activeInvestigation?.connectionId !== rule.config.connectionId)
         )
           continue;
         const executionId = crypto.randomUUID();

@@ -64,7 +64,7 @@ pub async fn anomaly_runs(
         &workspace,
         investigation_id.as_deref(),
         before,
-        &jobs.active_ids(&workspace)?,
+        || jobs.active_ids(&workspace),
     )
     .await
 }
@@ -424,6 +424,7 @@ mod tests {
             None,
             &source_spec,
             &SnapshotData {
+                effective_key_filter: None,
                 key_type: "int8".to_owned(),
                 column_types: vec!["text".to_owned(), "timestamptz".to_owned()],
                 rows: vec![
@@ -455,6 +456,7 @@ mod tests {
             None,
             &source_spec,
             &SnapshotData {
+                effective_key_filter: None,
                 key_type: "int8".to_owned(),
                 column_types: vec!["text".to_owned(), "timestamptz".to_owned()],
                 rows: vec![
@@ -674,6 +676,47 @@ mod tests {
                 .unwrap();
             assert_eq!(result.evaluated, 201);
             assert_eq!(result.outcome, "no_observations");
+        }
+    }
+
+    #[tokio::test]
+    async fn postgres_checks_exact_quartiles_and_finite_bounds() {
+        let Some((connection, database)) = readonly_connection().await else {
+            return;
+        };
+        let mut definition = spec();
+        definition.database = database;
+        definition.schema = "analytics".to_owned();
+        definition.table = "review_numeric_precision".to_owned();
+        definition.key_column = Some("id".to_owned());
+        definition.minimum_sample = 3;
+        for (column, statistic, threshold, total) in [
+            ("quartile", OutlierStatistic::Iqr, "0.5", 1),
+            ("midpoint", OutlierStatistic::Mad, "1.4", 2),
+            ("invalid", OutlierStatistic::ZScore, "3", 0),
+        ] {
+            definition.column = Some(column.to_owned());
+            definition.method = AnomalyMethod::NumericOutlier {
+                statistic,
+                threshold: threshold.to_owned(),
+            };
+            let result = connection
+                .detect_anomalies(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &definition,
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.total_anomalies, total);
+            assert_eq!(
+                result.outcome,
+                if total == 0 {
+                    "inconclusive"
+                } else {
+                    "observations"
+                }
+            );
         }
     }
 

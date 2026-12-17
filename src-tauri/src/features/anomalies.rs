@@ -9,7 +9,9 @@
 use crate::core::errors::{AppError, AppResult};
 use crate::database::query::validate_identifier;
 use crate::features::query_library::timestamp;
-use crate::features::verification::{RESULT_BYTE_LIMIT, SNAPSHOT_ROW_LIMIT, SnapshotSpec};
+use crate::features::verification::{
+    RESULT_BYTE_LIMIT, SNAPSHOT_ROW_LIMIT, SnapshotData, SnapshotSpec,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
 use std::collections::{BTreeMap, BTreeSet};
@@ -378,8 +380,8 @@ pub async fn save_definition(
     {
         let mut sources = Vec::new();
         for id in [baseline_snapshot_id, followup_snapshot_id] {
-            let source: String = sqlx::query_scalar(
-                "SELECT source FROM verification_snapshots WHERE workspace_id=? AND id=?",
+            let (source, payload): (String, String) = sqlx::query_as(
+                "SELECT source,payload FROM verification_snapshots WHERE workspace_id=? AND id=?",
             )
             .bind(workspace)
             .bind(id)
@@ -387,9 +389,16 @@ pub async fn save_definition(
             .await
             .map_err(|_| AppError::storage())?
             .ok_or_else(|| AppError::validation("Snapshot is unavailable."))?;
-            sources.push(serde_json::from_str(&source).map_err(|_| AppError::storage())?);
+            sources.push((
+                serde_json::from_str(&source).map_err(|_| AppError::storage())?,
+                serde_json::from_str(&payload).map_err(|_| AppError::storage())?,
+            ));
         }
-        validate_snapshot_sources(&spec, &sources[0], &sources[1])?;
+        validate_snapshot_sources(
+            &spec,
+            (&sources[0].0, &sources[0].1),
+            (&sources[1].0, &sources[1].1),
+        )?;
     }
     let now = timestamp();
     let id = if let Some(id) = id {
@@ -487,19 +496,24 @@ pub async fn runs(
     workspace: &str,
     investigation: Option<&str>,
     before: Option<(&str, &str)>,
-    active: &[String],
+    active: impl FnOnce() -> AppResult<Vec<String>>,
 ) -> AppResult<Vec<AnomalyRun>> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|_| AppError::storage())?;
+    let active = serde_json::to_string(&active()?).map_err(|_| AppError::storage())?;
     let cutoff = (chrono::Utc::now() - chrono::Duration::minutes(STALE_RUN_MINUTES))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let active = serde_json::to_string(active).map_err(|_| AppError::storage())?;
     sqlx::query("UPDATE verification_anomaly_runs SET status='failed',finished_at=?,error='Anomaly run ended without a completed result.' WHERE workspace_id=? AND status='running' AND started_at < ? AND id NOT IN (SELECT value FROM json_each(?))")
         .bind(timestamp())
         .bind(workspace)
         .bind(cutoff)
         .bind(active)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|_| AppError::storage())?;
+    tx.commit().await.map_err(|_| AppError::storage())?;
     let before_started_at = before.map(|cursor| cursor.0);
     let before_id = before.map(|cursor| cursor.1);
     sqlx::query(&format!(
@@ -781,8 +795,8 @@ pub async fn link_run(
 
 fn validate_snapshot_sources(
     spec: &AnomalySpec,
-    old: &SnapshotSpec,
-    new: &SnapshotSpec,
+    (old, old_data): (&SnapshotSpec, &SnapshotData),
+    (new, new_data): (&SnapshotSpec, &SnapshotData),
 ) -> AppResult<()> {
     if [old, new].iter().any(|source| {
         source.connection_id != spec.connection_id
@@ -798,9 +812,32 @@ fn validate_snapshot_sources(
             "Snapshots must use the same source connection, database, schema and table as the anomaly definition.",
         ));
     }
-    if old.key_column != new.key_column || old.key_filter != new.key_filter {
+    if old_data.truncated || new_data.truncated {
+        return Err(AppError::validation(
+            "Compare complete snapshots only; capture a narrower selection.",
+        ));
+    }
+    if old.key_column != new.key_column
+        || old_data.key_type != new_data.key_type
+        || old_data.filter_key(old) != new_data.filter_key(new)
+    {
         return Err(AppError::validation(
             "Snapshots must share the same key column and record key filter.",
+        ));
+    }
+    if old.columns != new.columns || old_data.column_types != new_data.column_types {
+        return Err(AppError::validation(
+            "Snapshots must capture matching ordered columns and types.",
+        ));
+    }
+    if let AnomalyMethod::SnapshotChange {
+        column: Some(column),
+        ..
+    } = &spec.method
+        && !old.columns.contains(column)
+    {
+        return Err(AppError::validation(
+            "Choose a column captured in both snapshots.",
         ));
     }
     let max_sample = if old.key_filter.is_some() {
@@ -838,40 +875,13 @@ pub async fn detect_snapshot_change(
     };
     let (old_spec, old) = verification::snapshot(pool, workspace, baseline_snapshot_id).await?;
     let (new_spec, new) = verification::snapshot(pool, workspace, followup_snapshot_id).await?;
-    if old.truncated || new.truncated {
-        return Err(AppError::validation(
-            "Compare complete snapshots only; capture a narrower selection.",
-        ));
-    }
-    validate_snapshot_sources(spec, &old_spec, &new_spec)?;
-    if old_spec.columns != new_spec.columns {
-        return Err(AppError::validation(
-            "Snapshots must capture matching ordered columns.",
-        ));
-    }
-    if old.key_type != new.key_type {
-        return Err(AppError::validation(
-            "Snapshots must use matching key types.",
-        ));
-    }
+    validate_snapshot_sources(spec, (&old_spec, &old), (&new_spec, &new))?;
     let compared: Vec<(usize, &String)> = old_spec
         .columns
         .iter()
         .enumerate()
         .filter(|(_, name)| column.as_deref().is_none_or(|selected| selected == *name))
         .collect();
-    if let Some(selected) = column
-        && !old_spec.columns.iter().any(|name| name == selected)
-    {
-        return Err(AppError::validation(
-            "Choose a column captured in both snapshots.",
-        ));
-    }
-    if old.column_types != new.column_types {
-        return Err(AppError::validation(
-            "Snapshots must have matching column types.",
-        ));
-    }
     let old_key_type = old.key_type.clone();
     let map =
         |data: verification::SnapshotData| -> AppResult<BTreeMap<String, Vec<Option<String>>>> {
@@ -1165,7 +1175,7 @@ pub(crate) mod tests {
             .unwrap();
         storage.close().await;
         let reopened = crate::storage::Storage::open(&path).await.unwrap();
-        let runs = runs(reopened.pool(), workspace, None, None, &[])
+        let runs = runs(reopened.pool(), workspace, None, None, || Ok(Vec::new()))
             .await
             .unwrap();
         assert_eq!(runs.len(), 1);

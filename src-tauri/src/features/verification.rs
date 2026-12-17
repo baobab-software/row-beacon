@@ -367,7 +367,7 @@ pub async fn delete_rule(pool: &SqlitePool, workspace: &str, id: &str) -> AppRes
         "DELETE FROM verification_rules WHERE id=? AND workspace_id=? AND NOT EXISTS (
             SELECT 1 FROM verification_suites s, json_each(s.rule_ids) member
             WHERE s.workspace_id=verification_rules.workspace_id AND member.value=verification_rules.id
-        )",
+        ) AND NOT EXISTS (SELECT 1 FROM verification_runs WHERE rule_id=verification_rules.id)",
     )
     .bind(id)
     .bind(workspace)
@@ -376,7 +376,7 @@ pub async fn delete_rule(pool: &SqlitePool, workspace: &str, id: &str) -> AppRes
     match deleted {
         Ok(deleted) if deleted.rows_affected() == 1 => Ok(()),
         Ok(_) => Err(AppError::validation(
-            "Rule is unavailable or belongs to a suite. Archive it or remove it from the suite first.",
+            "Rule is unavailable, belongs to a suite, or has run history. Archive the rule to retain its references.",
         )),
         Err(sqlx::Error::Database(error)) if error.is_foreign_key_violation() => Err(
             AppError::validation("Archive this rule to retain its verification history."),
@@ -439,12 +439,19 @@ pub async fn runs(
     workspace: &str,
     investigation: Option<&str>,
     before: Option<(&str, &str)>,
+    active: impl FnOnce() -> AppResult<Vec<String>>,
 ) -> AppResult<Vec<Run>> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|_| AppError::storage())?;
+    let active = serde_json::to_string(&active()?).map_err(|_| AppError::storage())?;
     let cutoff = (chrono::Utc::now() - chrono::Duration::minutes(10))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     sqlx::query("UPDATE verification_runs SET status='failed',finished_at=?,error='Verification ended without a completed result.'
-        WHERE workspace_id=? AND status='running' AND started_at < ?")
-        .bind(timestamp()).bind(workspace).bind(cutoff).execute(pool).await.map_err(|_| AppError::storage())?;
+        WHERE workspace_id=? AND status='running' AND started_at < ? AND id NOT IN (SELECT value FROM json_each(?))")
+        .bind(timestamp()).bind(workspace).bind(cutoff).bind(active).execute(&mut *tx).await.map_err(|_| AppError::storage())?;
+    tx.commit().await.map_err(|_| AppError::storage())?;
     let before_started_at = before.map(|cursor| cursor.0);
     let before_id = before.map(|cursor| cursor.1);
     sqlx::query(&format!("{RUN_SELECT} WHERE runs.workspace_id=? AND ( ? IS NULL OR runs.investigation_id=? ) AND ( ? IS NULL OR runs.started_at < ? OR ( runs.started_at = ? AND runs.id < ? ) ) ORDER BY runs.started_at DESC,runs.id DESC LIMIT 100"))
@@ -540,8 +547,11 @@ pub async fn finish(
             }
         })
         .transpose()?;
-    sqlx::query("UPDATE verification_runs SET finished_at=?,status=?,result=?,error=? WHERE id=? AND status='running'")
+    let updated = sqlx::query("UPDATE verification_runs SET finished_at=?,status=?,result=?,error=? WHERE id=? AND status='running'")
         .bind(timestamp()).bind(status).bind(result).bind(error).bind(id).execute(pool).await.map_err(|_| AppError::storage())?;
+    if updated.rows_affected() != 1 {
+        return Err(AppError::storage());
+    }
     Ok(())
 }
 
@@ -577,8 +587,22 @@ pub async fn save_suite(pool: &SqlitePool, workspace: &str, suite: Suite) -> App
             "Choose a suite name and up to 20 distinct rules.",
         ));
     }
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|_| AppError::storage())?;
     for id in &suite.rule_ids {
-        rule(pool, workspace, id).await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM verification_rules WHERE workspace_id=? AND id=?)",
+        )
+        .bind(workspace)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| AppError::storage())?;
+        if !exists {
+            return Err(AppError::validation("A rule in this suite is unavailable."));
+        }
     }
     let payload = serde_json::to_string(&suite.rule_ids).map_err(|_| AppError::storage())?;
     let result = sqlx::query("INSERT INTO verification_suites
@@ -587,12 +611,13 @@ pub async fn save_suite(pool: &SqlitePool, workspace: &str, suite: Suite) -> App
         ON CONFLICT(id) DO UPDATE SET name=excluded.name,rule_ids=excluded.rule_ids,updated_at=excluded.updated_at
         WHERE verification_suites.workspace_id=excluded.workspace_id")
         .bind(&suite.id).bind(workspace).bind(suite.name.trim()).bind(payload).bind(timestamp())
-        .bind(workspace).bind(&suite.id).bind(workspace).execute(pool).await.map_err(|_| AppError::storage())?;
+        .bind(workspace).bind(&suite.id).bind(workspace).execute(&mut *tx).await.map_err(|_| AppError::storage())?;
     if result.rows_affected() != 1 {
         return Err(AppError::validation(
             "Suite limit reached or suite unavailable.",
         ));
     }
+    tx.commit().await.map_err(|_| AppError::storage())?;
     Ok(())
 }
 
@@ -650,9 +675,71 @@ impl SnapshotSpec {
 #[serde(rename_all = "camelCase")]
 pub struct SnapshotData {
     pub key_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_key_filter: Option<String>,
     pub column_types: Vec<String>,
     pub rows: Vec<Vec<Option<String>>>,
     pub truncated: bool,
+}
+
+impl SnapshotData {
+    pub fn filter_key(&self, spec: &SnapshotSpec) -> Option<String> {
+        let filter = spec.key_filter.as_ref()?;
+        let value = self
+            .effective_key_filter
+            .as_ref()
+            .or_else(|| {
+                self.rows
+                    .first()
+                    .and_then(|row| row.first())
+                    .and_then(Option::as_ref)
+            })
+            .unwrap_or(filter);
+        let canonical = match self.key_type.as_str() {
+            "numeric" => numeric_filter_identity(value),
+            "int2" | "int4" | "int8" => value
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .map(|number| number.to_string()),
+            "uuid" => uuid::Uuid::parse_str(value).ok().map(|id| id.to_string()),
+            _ => None,
+        };
+        Some(canonical.unwrap_or_else(|| value.to_owned()))
+    }
+}
+
+// Compare legacy numeric filter spellings exactly, including equivalent exponents.
+fn numeric_filter_identity(value: &str) -> Option<String> {
+    let value = value.trim();
+    let (mantissa, exponent) = match value.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
+        None => (value, 0),
+    };
+    let (negative, unsigned) = match mantissa.as_bytes().first() {
+        Some(b'-' | b'+') => (mantissa.starts_with('-'), &mantissa[1..]),
+        _ => (false, mantissa),
+    };
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    if (whole.is_empty() && fraction.is_empty())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits = format!("{whole}{fraction}");
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return Some("0".to_owned());
+    }
+    let significant = digits.trim_end_matches('0');
+    let scale = exponent
+        .checked_sub(fraction.len() as i64)?
+        .checked_add((digits.len() - significant.len()) as i64)?;
+    let sign = if negative { "-" } else { "" };
+    Some(format!("{sign}{significant}e{scale}"))
 }
 
 #[derive(Serialize)]
@@ -785,6 +872,26 @@ pub(crate) mod tests {
         assert!(plan.sql.contains("LIMIT 50"));
     }
 
+    #[test]
+    fn matches_legacy_numeric_filter_spellings() {
+        assert_eq!(
+            numeric_filter_identity("01.00"),
+            numeric_filter_identity("1e0")
+        );
+        assert_eq!(
+            numeric_filter_identity("-0.00"),
+            numeric_filter_identity("0")
+        );
+        assert_ne!(
+            numeric_filter_identity("12.0"),
+            numeric_filter_identity("1.20")
+        );
+        assert_eq!(
+            numeric_filter_identity("1.20e-4"),
+            numeric_filter_identity("0.000120")
+        );
+    }
+
     #[tokio::test]
     async fn historical_rule_configuration_survives_edit_and_restart() {
         let directory = tempfile::tempdir().unwrap();
@@ -856,7 +963,13 @@ pub(crate) mod tests {
         .await
         .unwrap();
         assert_eq!(updated.version, 2);
-        assert!(delete_rule(pool, workspace, &original.id).await.is_err());
+        assert!(
+            delete_rule(pool, workspace, &original.id)
+                .await
+                .unwrap_err()
+                .message
+                .contains("Archive")
+        );
         storage.close().await;
         let reopened = crate::storage::Storage::open(&path).await.unwrap();
         let historical = run(reopened.pool(), workspace, execution).await.unwrap();

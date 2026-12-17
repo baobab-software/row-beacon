@@ -354,7 +354,12 @@ function SourceEditor({
             <option value="">Choose a snapshot</option>
             {snapshots.map((item) => (
               <option key={item.id} value={item.id}>
-                {snapshotLabel(item)}
+                {snapshotLabel(
+                  item,
+                  profiles.find(
+                    (profile) => profile.id === item.source.connectionId,
+                  )?.name,
+                )}
               </option>
             ))}
           </WorkspaceSelect>

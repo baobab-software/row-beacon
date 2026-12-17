@@ -141,7 +141,12 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
             <option value="">Choose a snapshot</option>
             {items.map((item) => (
               <option value={item.id} key={item.id}>
-                {snapshotLabel(item)}
+                {snapshotLabel(
+                  item,
+                  profiles.find(
+                    (profile) => profile.id === item.source.connectionId,
+                  )?.name,
+                )}
               </option>
             ))}
           </WorkspaceSelect>
@@ -160,7 +165,12 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
               .filter((item) => item.id !== baseline)
               .map((item) => (
                 <option value={item.id} key={item.id}>
-                  {snapshotLabel(item)}
+                  {snapshotLabel(
+                    item,
+                    profiles.find(
+                      (profile) => profile.id === item.source.connectionId,
+                    )?.name,
+                  )}
                 </option>
               ))}
           </WorkspaceSelect>

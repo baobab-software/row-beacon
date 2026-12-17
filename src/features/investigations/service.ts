@@ -129,11 +129,14 @@ export const investigations = {
   list: (offset: number) =>
     invoke<Investigation[]>("investigation_list", { offset }),
   async listAll() {
-    const cases: Investigation[] = [];
+    const cases = new Map<string, Investigation>();
     for (let offset = 0; ; offset += 100) {
       const page = await investigations.list(offset);
-      cases.push(...page);
-      if (page.length < 100) return cases;
+      const previousSize = cases.size;
+      for (const item of page) cases.set(item.id, item);
+      if (page.length < 100) return [...cases.values()];
+      if (cases.size === previousSize)
+        throw new Error("Investigation pagination stopped advancing.");
     }
   },
   get: (id: string) => invoke<Investigation>("investigation_get", { id }),

@@ -34,6 +34,7 @@ struct CancelEntry {
     pid: i32,
     database: String,
     delivered: AtomicBool,
+    retired: AtomicBool,
     delivery: Mutex<()>,
 }
 
@@ -225,6 +226,7 @@ impl PostgresConnection {
             pid,
             database,
             delivered: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
             delivery: Mutex::new(()),
         });
         tokens.insert(execution_id.to_owned(), Arc::clone(&entry));
@@ -232,7 +234,11 @@ impl PostgresConnection {
     }
 
     async fn finish_execution(&self, execution_id: &str) {
-        self.tokens.lock().await.remove(execution_id);
+        let retired = self.tokens.lock().await.remove(execution_id);
+        if let Some(entry) = retired {
+            entry.retired.store(true, Ordering::SeqCst);
+            let _delivery = entry.delivery.lock().await;
+        }
     }
 
     async fn configure_session(
@@ -421,12 +427,10 @@ impl PostgresConnection {
         .await;
         self.finish_execution(&request.execution_id).await;
         match outcome {
-            Err(_) => Err(timeout_error(
-                &entry,
-                "The query was cancelled.",
-                "The query exceeded its statement timeout and was cancelled.",
-            )
-            .await),
+            Err(_) => Err(AppError::new(
+                ErrorCode::QueryTimeout,
+                "The query exceeded its client deadline.",
+            )),
             Ok(Ok(statements)) => Ok(QueryResult::from_statements(
                 request.execution_id.clone(),
                 statements,
@@ -449,6 +453,18 @@ impl PostgresConnection {
             }
         }
     }
+}
+
+async fn configure_read_capture(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    timeout_ms: u32,
+) -> AppResult<()> {
+    sqlx::query("SELECT pg_catalog.set_config('statement_timeout', $1, true), pg_catalog.set_config('lock_timeout', '2s', true), pg_catalog.set_config('search_path', 'pg_catalog', true), pg_catalog.set_config('TimeZone', 'UTC', true), pg_catalog.set_config('DateStyle', 'ISO, YMD', true)")
+        .bind(format!("{timeout_ms}ms"))
+        .execute(&mut **tx)
+        .await
+        .map_err(errors::query)?;
+    Ok(())
 }
 
 async fn lock_verification_table(
@@ -727,7 +743,7 @@ fn numeric_quartile(numerator: u8) -> String {
     let lower = format!("pg_catalog.max(value) FILTER (WHERE position = {rank} / 4)");
     let upper = format!("pg_catalog.max(value) FILTER (WHERE position = ({rank} + 3) / 4)");
     format!(
-        "({lower} * (4 - pg_catalog.max({rank} % 4)) + {upper} * pg_catalog.max({rank} % 4)) / 4"
+        "{lower} * (1 - pg_catalog.max({rank} % 4) * 0.25) + {upper} * pg_catalog.max({rank} % 4) * 0.25"
     )
 }
 
@@ -769,6 +785,9 @@ async fn anomaly_outlier(
     );
     let key = quote_identifier(key)?;
     let column = quote_identifier(column)?;
+    let valid_bounds = "b.spread > 0 AND b.spread < 'Infinity'::pg_catalog.numeric
+        AND b.low > '-Infinity'::pg_catalog.numeric AND b.low < 'Infinity'::pg_catalog.numeric
+        AND b.high > '-Infinity'::pg_catalog.numeric AND b.high < 'Infinity'::pg_catalog.numeric";
     let (label, spread_label, sql) = match statistic {
         OutlierStatistic::Iqr => (
             "Interquartile range",
@@ -791,11 +810,11 @@ async fn anomaly_outlier(
                 ), violations AS (
                     SELECT s.{key} AS key, s.{column}::pg_catalog.numeric AS value
                     FROM ONLY {source} s, bounds b
-                    WHERE s.{column} IS NOT NULL AND b.spread IS NOT NULL AND b.spread <> 0
+                    WHERE s.{column} IS NOT NULL AND ({valid_bounds})
                       AND (s.{column}::pg_catalog.numeric < b.low OR s.{column}::pg_catalog.numeric > b.high)
                 )
                 SELECT b.n, coalesce(b.spread::pg_catalog.text, '') AS spread,
-                       coalesce(b.spread > 0, false) AS has_spread,
+                       coalesce(({valid_bounds}), false) AS has_spread,
                        coalesce(b.low::pg_catalog.text, '') AS low,
                        coalesce(b.high::pg_catalog.text, '') AS high,
                        (SELECT pg_catalog.count(*) FROM violations) AS violations,
@@ -823,11 +842,11 @@ async fn anomaly_outlier(
                 ), violations AS (
                     SELECT s.{key} AS key, s.{column}::pg_catalog.numeric AS value
                     FROM ONLY {source} s, bounds b
-                    WHERE s.{column} IS NOT NULL AND b.spread IS NOT NULL AND b.spread > 0
+                    WHERE s.{column} IS NOT NULL AND ({valid_bounds})
                       AND (s.{column}::pg_catalog.numeric < b.low OR s.{column}::pg_catalog.numeric > b.high)
                 )
                 SELECT b.n, coalesce(b.spread::pg_catalog.text, '') AS spread,
-                       coalesce(b.spread > 0, false) AS has_spread,
+                       coalesce(({valid_bounds}), false) AS has_spread,
                        coalesce(b.low::pg_catalog.text, '') AS low,
                        coalesce(b.high::pg_catalog.text, '') AS high,
                        (SELECT pg_catalog.count(*) FROM violations) AS violations,
@@ -848,7 +867,10 @@ async fn anomaly_outlier(
                     FROM ONLY {source} s WHERE s.{column} IS NOT NULL
                 ), stats AS MATERIALIZED (
                     SELECT pg_catalog.count(*) AS n,
-                           pg_catalog.avg(value) FILTER (WHERE position IN ((n+1)/2, (n+2)/2)) AS median
+                           CASE WHEN pg_catalog.max(n) % 2 = 1
+                            THEN pg_catalog.max(value) FILTER (WHERE position = (n+1)/2)
+                            ELSE pg_catalog.sum(value * 0.5) FILTER (WHERE position IN (n/2, n/2+1))
+                           END AS median
                     FROM ranked
                 ), deviations AS (
                     SELECT pg_catalog.abs(s.{column}::pg_catalog.numeric - stats.median) AS value, stats.n
@@ -857,7 +879,10 @@ async fn anomaly_outlier(
                     SELECT value, n, pg_catalog.row_number() OVER (ORDER BY value) AS position
                     FROM deviations
                 ), mad AS MATERIALIZED (
-                    SELECT pg_catalog.avg(value) FILTER (WHERE position IN ((n+1)/2, (n+2)/2)) AS spread
+                    SELECT CASE WHEN pg_catalog.max(n) % 2 = 1
+                        THEN pg_catalog.max(value) FILTER (WHERE position = (n+1)/2)
+                        ELSE pg_catalog.sum(value * 0.5) FILTER (WHERE position IN (n/2, n/2+1))
+                    END AS spread
                     FROM ranked_deviations
                 ), bounds AS (
                     SELECT s.n, s.median, m.spread,
@@ -867,11 +892,11 @@ async fn anomaly_outlier(
                 ), violations AS (
                     SELECT s.{key} AS key, s.{column}::pg_catalog.numeric AS value
                     FROM ONLY {source} s, bounds b
-                    WHERE s.{column} IS NOT NULL AND b.spread IS NOT NULL AND b.spread > 0
+                    WHERE s.{column} IS NOT NULL AND ({valid_bounds})
                       AND (s.{column}::pg_catalog.numeric < b.low OR s.{column}::pg_catalog.numeric > b.high)
                 )
                 SELECT b.n, coalesce(b.spread::pg_catalog.text, '') AS spread,
-                       coalesce(b.spread > 0, false) AS has_spread,
+                       coalesce(({valid_bounds}), false) AS has_spread,
                        coalesce(b.low::pg_catalog.text, '') AS low,
                        coalesce(b.high::pg_catalog.text, '') AS high,
                        (SELECT pg_catalog.count(*) FROM violations) AS violations,
@@ -911,7 +936,7 @@ async fn anomaly_outlier(
         return Ok(AnomalyOutcome::inconclusive(
             data.evaluated,
             format!(
-                "{spread_label} is zero or unavailable; the {label} method cannot classify outliers for this column."
+                "{spread_label} is zero, non-finite or unavailable; the {label} method cannot classify outliers for this column."
             ),
             elapsed,
         ));
@@ -1409,9 +1434,20 @@ impl DatabaseConnection for PostgresConnection {
             crate::features::verification::SNAPSHOT_ROW_LIMIT + 1
         );
         let mut query = sqlx::query_scalar(&sql);
-        if let Some(value) = &spec.key_filter {
+        let effective_key_filter = if let Some(value) = &spec.key_filter {
             query = query.bind(value);
-        }
+            let typed =
+                format!("SELECT ($1::pg_catalog.text::pg_catalog.{key_type})::pg_catalog.text");
+            Some(
+                sqlx::query_scalar(&typed)
+                    .bind(value)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(errors::query)?,
+            )
+        } else {
+            None
+        };
         let mut rows: Vec<Vec<Option<String>>> =
             query.fetch_all(&mut *tx).await.map_err(errors::query)?;
         tx.rollback().await.map_err(errors::query)?;
@@ -1429,6 +1465,7 @@ impl DatabaseConnection for PostgresConnection {
         });
         Ok(SnapshotData {
             key_type,
+            effective_key_filter,
             column_types,
             rows,
             truncated,
@@ -1448,23 +1485,37 @@ impl DatabaseConnection for PostgresConnection {
                 "Verification cancelled.",
             ));
         }
-        self.check_investigation_role().await?;
         let plan = verification::plan(config)?;
-        let pool = self.pool_for(Some(&config.database)).await?;
-        let mut db = pool.acquire().await.map_err(errors::connect)?;
-        db.close_on_drop();
-        let mut tx = db
-            .begin_with("BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ")
-            .await
-            .map_err(errors::query)?;
-        sqlx::query("SELECT pg_catalog.set_config('statement_timeout', $1, true), pg_catalog.set_config('lock_timeout', '2s', true), pg_catalog.set_config('search_path', 'pg_catalog', true), pg_catalog.set_config('TimeZone', 'UTC', true), pg_catalog.set_config('DateStyle', 'ISO, YMD', true)")
-            .bind(format!("{}ms", verification::TIMEOUT_MS)).execute(&mut *tx).await.map_err(errors::query)?;
-        let (pid, database) = sqlx::query_as(
-            "SELECT pg_catalog.pg_backend_pid(), pg_catalog.current_database()::text",
-        )
-        .fetch_one(&mut *tx)
+        let deadline = tokio::time::Instant::now()
+            + Duration::from_millis(u64::from(verification::TIMEOUT_MS) + 1000);
+        let setup_timeout = |_| AppError::new(ErrorCode::QueryTimeout, "Verification timed out.");
+        let mut db = tokio::time::timeout_at(deadline, async {
+            self.check_investigation_role().await?;
+            let pool = self.pool_for(Some(&config.database)).await?;
+            let mut db = pool.acquire().await.map_err(errors::connect)?;
+            db.close_on_drop();
+            Ok::<_, AppError>(db)
+        })
         .await
+        .map_err(setup_timeout)??;
+        let mut tx = tokio::time::timeout_at(
+            deadline,
+            db.begin_with("BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ"),
+        )
+        .await
+        .map_err(setup_timeout)?
         .map_err(errors::query)?;
+        let (pid, database) = tokio::time::timeout_at(deadline, async {
+            configure_read_capture(&mut tx, verification::TIMEOUT_MS).await?;
+            sqlx::query_as(
+                "SELECT pg_catalog.pg_backend_pid(), pg_catalog.current_database()::text",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(errors::query)
+        })
+        .await
+        .map_err(setup_timeout)??;
         let entry = self.register_execution(id, pid, database).await?;
         if cancel_requested.load(Ordering::SeqCst) {
             self.finish_execution(id).await;
@@ -1474,7 +1525,7 @@ impl DatabaseConnection for PostgresConnection {
             ));
         }
         let started = Instant::now();
-        let execution = tokio::time::timeout(Duration::from_millis(u64::from(verification::TIMEOUT_MS) + 1000), async {
+        let execution = tokio::time::timeout_at(deadline, async {
             let table = lock_verification_table(&mut tx, &config.schema, &config.table).await?;
             let count_only = matches!(config.check, Check::RowCount { .. });
             let subject = if count_only {
@@ -1547,20 +1598,16 @@ impl DatabaseConnection for PostgresConnection {
     ) -> AppResult<crate::features::comparison::DatasetRows> {
         use crate::features::comparison::{DatasetRows, MAX_COLUMNS, MAX_KEY_CHARS, MAX_ROWS};
         spec.validate(MAX_COLUMNS)?;
-        self.check_investigation_role().await?;
-        let pool = self.pool_for(Some(&spec.database)).await?;
-        let mut db = pool.acquire().await.map_err(errors::connect)?;
-        db.close_on_drop();
         let outcome = tokio::time::timeout(Duration::from_secs(21), async {
+            self.check_investigation_role().await?;
+            let pool = self.pool_for(Some(&spec.database)).await?;
+            let mut db = pool.acquire().await.map_err(errors::connect)?;
+            db.close_on_drop();
             let mut tx = db
                 .begin_with("BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ")
                 .await
                 .map_err(errors::query)?;
-            sqlx::query("SELECT pg_catalog.set_config('statement_timeout', $1, true), pg_catalog.set_config('lock_timeout', '2s', true), pg_catalog.set_config('search_path', 'pg_catalog', true), pg_catalog.set_config('TimeZone', 'UTC', true), pg_catalog.set_config('DateStyle', 'ISO, YMD', true)")
-                .bind("20000ms")
-                .execute(&mut *tx)
-                .await
-                .map_err(errors::query)?;
+            configure_read_capture(&mut tx, 20_000).await?;
             let table = lock_verification_table(&mut tx, &spec.schema, &spec.table).await?;
             let key_type = verification_column(&mut tx, table, &spec.key_column, true).await?;
             let mut column_types = Vec::new();
@@ -1579,8 +1626,7 @@ impl DatabaseConnection for PostgresConnection {
                 spec.columns
                     .iter()
                     .map(|column| {
-                        quote_identifier(column)
-                            .map(|column| format!("left({column}::text,1025)"))
+                        quote_identifier(column).map(|column| format!("left({column}::text,1025)"))
                     })
                     .collect::<AppResult<Vec<_>>>()?,
             );
@@ -1630,13 +1676,10 @@ impl DatabaseConnection for PostgresConnection {
         .await;
         match outcome {
             Ok(result) => result,
-            Err(_) => {
-                drop(db);
-                Err(AppError::new(
-                    ErrorCode::QueryTimeout,
-                    "Dataset capture timed out.",
-                ))
-            }
+            Err(_) => Err(AppError::new(
+                ErrorCode::QueryTimeout,
+                "Dataset capture timed out.",
+            )),
         }
     }
 
@@ -1659,25 +1702,37 @@ impl DatabaseConnection for PostgresConnection {
                 "Anomaly detection cancelled.",
             ));
         }
-        self.check_investigation_role().await?;
-        let pool = self.pool_for(Some(&spec.database)).await?;
-        let mut db = pool.acquire().await.map_err(errors::connect)?;
-        db.close_on_drop();
-        let mut tx = db
-            .begin_with("BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ")
-            .await
-            .map_err(errors::query)?;
-        sqlx::query("SELECT pg_catalog.set_config('statement_timeout', $1, true), pg_catalog.set_config('lock_timeout', '2s', true), pg_catalog.set_config('search_path', 'pg_catalog', true), pg_catalog.set_config('TimeZone', 'UTC', true), pg_catalog.set_config('DateStyle', 'ISO, YMD', true)")
-            .bind(format!("{RUN_TIMEOUT_MS}ms"))
-            .execute(&mut *tx)
-            .await
-            .map_err(errors::query)?;
-        let (pid, database) = sqlx::query_as(
-            "SELECT pg_catalog.pg_backend_pid(), pg_catalog.current_database()::text",
-        )
-        .fetch_one(&mut *tx)
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_millis(u64::from(RUN_TIMEOUT_MS) + 1000);
+        let setup_timeout =
+            |_| AppError::new(ErrorCode::QueryTimeout, "Anomaly detection timed out.");
+        let mut db = tokio::time::timeout_at(deadline, async {
+            self.check_investigation_role().await?;
+            let pool = self.pool_for(Some(&spec.database)).await?;
+            let mut db = pool.acquire().await.map_err(errors::connect)?;
+            db.close_on_drop();
+            Ok::<_, AppError>(db)
+        })
         .await
+        .map_err(setup_timeout)??;
+        let mut tx = tokio::time::timeout_at(
+            deadline,
+            db.begin_with("BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ"),
+        )
+        .await
+        .map_err(setup_timeout)?
         .map_err(errors::query)?;
+        let (pid, database) = tokio::time::timeout_at(deadline, async {
+            configure_read_capture(&mut tx, RUN_TIMEOUT_MS).await?;
+            sqlx::query_as(
+                "SELECT pg_catalog.pg_backend_pid(), pg_catalog.current_database()::text",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(errors::query)
+        })
+        .await
+        .map_err(setup_timeout)??;
         let entry = self.register_execution(id, pid, database).await?;
         if cancel_requested.load(Ordering::SeqCst) {
             self.finish_execution(id).await;
@@ -1687,27 +1742,24 @@ impl DatabaseConnection for PostgresConnection {
             ));
         }
         let started = Instant::now();
-        let execution = tokio::time::timeout(
-            Duration::from_millis(u64::from(RUN_TIMEOUT_MS) + 1000),
-            async {
-                let table = lock_verification_table(&mut tx, &spec.schema, &spec.table).await?;
-                match &spec.method {
-                    AnomalyMethod::Threshold { .. } => {
-                        anomaly_threshold(&mut tx, spec, table, started).await
-                    }
-                    AnomalyMethod::RowCount { .. } => {
-                        anomaly_row_count(&mut tx, spec, table, started).await
-                    }
-                    AnomalyMethod::NumericOutlier { .. } => {
-                        anomaly_outlier(&mut tx, spec, table, started).await
-                    }
-                    AnomalyMethod::StatusDistribution { .. } => {
-                        anomaly_status_distribution(&mut tx, spec, table, started).await
-                    }
-                    AnomalyMethod::SnapshotChange { .. } => Err(AppError::internal()),
+        let execution = tokio::time::timeout_at(deadline, async {
+            let table = lock_verification_table(&mut tx, &spec.schema, &spec.table).await?;
+            match &spec.method {
+                AnomalyMethod::Threshold { .. } => {
+                    anomaly_threshold(&mut tx, spec, table, started).await
                 }
-            },
-        )
+                AnomalyMethod::RowCount { .. } => {
+                    anomaly_row_count(&mut tx, spec, table, started).await
+                }
+                AnomalyMethod::NumericOutlier { .. } => {
+                    anomaly_outlier(&mut tx, spec, table, started).await
+                }
+                AnomalyMethod::StatusDistribution { .. } => {
+                    anomaly_status_distribution(&mut tx, spec, table, started).await
+                }
+                AnomalyMethod::SnapshotChange { .. } => Err(AppError::internal()),
+            }
+        })
         .await;
         self.finish_execution(id).await;
         // Rollback is network I/O on the same backend. Bound cleanup so a
@@ -1729,12 +1781,14 @@ impl DatabaseConnection for PostgresConnection {
 
     async fn check_investigation_role(&self) -> AppResult<()> {
         let pool = self.pool_for(None).await?;
+        let mut db = pool.acquire().await.map_err(errors::connect)?;
+        db.close_on_drop();
         let allowed: bool = sqlx::query_scalar(
             "SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE
                (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls OR left(rolname, 3) = 'pg_')
                AND pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER'))",
         )
-        .fetch_one(&pool)
+        .fetch_one(&mut *db)
         .await
         .map_err(errors::query)?;
         if !self.config.read_only || !allowed {
@@ -1788,6 +1842,9 @@ impl DatabaseConnection for PostgresConnection {
             Arc::clone(entry)
         };
         let _delivery = entry.delivery.lock().await;
+        if entry.retired.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
         let mut options = options(&self.config, &self.password, Some(&entry.database));
         // A separate login can cancel a backend owned by this same role.
         options = options.application_name("RowBeacon cancellation");
@@ -1795,6 +1852,9 @@ impl DatabaseConnection for PostgresConnection {
             Duration::from_millis(u64::from(self.config.connection_timeout_ms).min(3_000));
         let delivered = tokio::time::timeout(timeout, async {
             let mut connection = options.connect().await.map_err(errors::connect)?;
+            if entry.retired.load(Ordering::SeqCst) {
+                return Ok(false);
+            }
             sqlx::query_scalar("SELECT pg_catalog.pg_cancel_backend($1)")
                 .bind(entry.pid)
                 .fetch_one(&mut connection)

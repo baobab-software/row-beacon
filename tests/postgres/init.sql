@@ -410,3 +410,16 @@ SELECT id, 18014398509481984 + id % 3,
             ELSE ((id-1)/2)::text END
 FROM generate_series(1,201) AS id;
 GRANT SELECT ON analytics.review_statuses TO rowbeacon_readonly;
+
+CREATE TABLE analytics.review_numeric_precision (
+    id integer PRIMARY KEY,
+    quartile numeric,
+    midpoint numeric,
+    invalid numeric
+);
+INSERT INTO analytics.review_numeric_precision VALUES
+    (1, 1000000000000000000000000, 1000000000000000000000000, 1),
+    (2, 1000000000000000000000001, 1000000000000000000000001, 2),
+    (3, 1000000000000000000000001, 1000000000000000000000002, 100),
+    (4, NULL, 1000000000000000000000003, 'NaN');
+GRANT SELECT ON analytics.review_numeric_precision TO rowbeacon_readonly;

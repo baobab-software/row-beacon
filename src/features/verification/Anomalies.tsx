@@ -73,6 +73,7 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
   const [cancellable, setCancellable] = useState(false);
   const [linking, setLinking] = useState(false);
   const [version, update] = useState(0);
+  const historyGeneration = useRef(0);
   const running = useRef(false);
   const execution = useRef<string | undefined>(undefined);
   const interrupted = useRef(false);
@@ -105,6 +106,8 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
       ([definitions, runs, cases, items]) => {
         if (live) {
           setDefinitions(definitions);
+          historyGeneration.current += 1;
+          setLoadingRuns(false);
           setRuns(runs);
           setRunsMore(runs.length >= 100);
           setCases(cases);
@@ -137,21 +140,23 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
     if (loadingRuns) return;
     const last = runs[runs.length - 1];
     if (!last) return;
+    const generation = historyGeneration.current;
     setLoadingRuns(true);
     try {
       const older = await anomalies.runs(investigationId, {
         startedAt: last.startedAt,
         id: last.id,
       });
+      if (historyGeneration.current !== generation) return;
       setRuns((list) => {
         const seen = new Set(list.map((run) => run.id));
         return [...list, ...older.filter((run) => !seen.has(run.id))];
       });
       setRunsMore(older.length >= 100);
     } catch (error) {
-      failure(error);
+      if (historyGeneration.current === generation) failure(error);
     } finally {
-      setLoadingRuns(false);
+      if (historyGeneration.current === generation) setLoadingRuns(false);
     }
   }
 
@@ -202,7 +207,7 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
       await anomalies.link(current.id, eligibleCase.id, createObservation);
       setNotice(
         createObservation
-          ? "Created an observation with the anomaly run reference."
+          ? "An observation is linked to this anomaly run."
           : "Linked the anomaly run to the investigation.",
       );
       update((value) => value + 1);
@@ -920,7 +925,12 @@ function AnomalyForm({
                   <option value="">Choose a snapshot</option>
                   {availableSnapshots.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {snapshotLabel(item)}
+                      {snapshotLabel(
+                        item,
+                        available.find(
+                          (profile) => profile.id === item.source.connectionId,
+                        )?.name,
+                      )}
                     </option>
                   ))}
                 </WorkspaceSelect>
@@ -936,7 +946,12 @@ function AnomalyForm({
                   <option value="">Choose a snapshot</option>
                   {availableSnapshots.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {snapshotLabel(item)}
+                      {snapshotLabel(
+                        item,
+                        available.find(
+                          (profile) => profile.id === item.source.connectionId,
+                        )?.name,
+                      )}
                     </option>
                   ))}
                 </WorkspaceSelect>

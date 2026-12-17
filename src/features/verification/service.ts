@@ -171,8 +171,8 @@ export interface SnapshotSummary {
   capturedAt: string;
   bytes: number;
 }
-export function snapshotLabel(item: SnapshotSummary) {
-  return `${item.source.name} · ${item.source.schema}.${item.source.table} · ${new Date(item.capturedAt).toLocaleString()} · ${item.id.slice(0, 8)}`;
+export function snapshotLabel(item: SnapshotSummary, profileName?: string) {
+  return `${item.source.name} · ${profileName ? `${profileName} · ` : ""}${item.source.database} · ${item.source.schema}.${item.source.table} · ${new Date(item.capturedAt).toLocaleString()} · ${item.id.slice(0, 8)}`;
 }
 
 export interface SnapshotData {

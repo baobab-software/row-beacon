@@ -28,7 +28,7 @@ pub async fn investigation_list(
     offset: u32,
 ) -> AppResult<Vec<Investigation>> {
     let (services, workspace) = context(&state).await?;
-    investigations::list(services.storage.pool(), &workspace, offset.min(100_000)).await
+    investigations::list(services.storage.pool(), &workspace, offset).await
 }
 
 #[tauri::command]
@@ -379,7 +379,7 @@ pub async fn investigation_records(
                         database: Some(database),
                         schema,
                         table: name,
-                        offset: Some(offset.min(100_000)),
+                        offset: Some(offset),
                         limit: Some(25),
                         sort: vec![],
                         filters: vec![predicate],
@@ -430,7 +430,7 @@ pub async fn investigation_records(
                         database: Some(database),
                         schema,
                         table: name,
-                        offset: Some(offset.min(100_000)),
+                        offset: Some(offset),
                         limit: Some(25),
                         sort: vec![SortSpec {
                             column: timestamp,
@@ -518,7 +518,7 @@ pub async fn investigation_records(
                         database: Some(record.database),
                         schema: to_schema.clone(),
                         table: to_table.clone(),
-                        offset: Some(offset.min(100_000)),
+                        offset: Some(offset),
                         limit: Some(25),
                         sort: vec![],
                         filters,

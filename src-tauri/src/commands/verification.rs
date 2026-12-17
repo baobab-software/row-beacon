@@ -80,6 +80,7 @@ pub async fn verification_save_suite(state: State<'_, AppState>, suite: Suite) -
 #[tauri::command]
 pub async fn verification_runs(
     state: State<'_, AppState>,
+    jobs: State<'_, RunningQueries>,
     investigation_id: Option<String>,
     before_started_at: Option<String>,
     before_id: Option<String>,
@@ -95,6 +96,7 @@ pub async fn verification_runs(
         &workspace,
         investigation_id.as_deref(),
         before,
+        || jobs.active_ids(&workspace),
     )
     .await
 }
@@ -151,7 +153,6 @@ pub async fn verification_run(
     let result = connection
         .verify_rule(&execution_id, &rule.config, guard.cancellation_flag())
         .await;
-    drop(guard);
     match result {
         Ok(data) => {
             verification::finish(pool, &execution_id, "completed", Some(&data), None).await?
@@ -524,7 +525,7 @@ pub async fn verification_compare_snapshots(
         || old_spec.table != new_spec.table
         || old_spec.key_column != new_spec.key_column
         || old_spec.columns != new_spec.columns
-        || old_spec.key_filter != new_spec.key_filter
+        || old.filter_key(&old_spec) != new.filter_key(&new_spec)
         || old.key_type != new.key_type
         || old.column_types != new.column_types
     {
@@ -952,6 +953,7 @@ mod tests {
         // snapshot to exercise added/missing records, ignored columns and
         // normalization through the complete snapshot resolution path.
         let mut adjusted = SnapshotData {
+            effective_key_filter: None,
             key_type: captured.key_type.clone(),
             column_types: captured.column_types.clone(),
             rows: captured.rows.clone(),
