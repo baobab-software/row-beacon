@@ -1,9 +1,12 @@
 pub mod anomalies;
+pub mod bundle;
 pub mod connections;
+pub mod evidence;
 pub mod export;
 pub mod investigations;
 pub mod preferences;
 pub mod query;
+pub mod reports;
 pub mod startup;
 pub mod verification;
 pub mod workspaces;

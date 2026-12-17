@@ -34,23 +34,24 @@ pub(super) async fn list_objects(
     connection: &PostgresConnection,
     database: &str,
     schema: Option<&str>,
+    relations_only: bool,
 ) -> AppResult<Vec<ObjectSummary>> {
     let pool = connection.pool_for(Some(database)).await?;
     let rows = sqlx::query(&format!(
         "SELECT current_database()::text AS db, n.nspname::text AS schema, c.relname::text AS name,
                 {RELATION_KIND} AS kind, NULL::text AS detail, left(obj_description(c.oid, 'pg_class'), 1024) AS comment
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-         WHERE c.relkind IN ('r','p','f','v','m','S') AND ($1 = n.nspname OR ($1 IS NULL AND {USER_SCHEMA}))
+         WHERE c.relkind IN ('r','p','f','v','m','S') AND (NOT $2 OR c.relkind <> 'S') AND ($1 = n.nspname OR ($1 IS NULL AND {USER_SCHEMA}))
            AND has_schema_privilege(n.oid, 'USAGE')
          UNION ALL
          SELECT current_database()::text, n.nspname::text, p.proname::text,
                 CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END,
                 pg_get_function_identity_arguments(p.oid), left(obj_description(p.oid, 'pg_proc'), 1024)
          FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-         WHERE p.prokind IN ('f','p') AND ($1 = n.nspname OR ($1 IS NULL AND {USER_SCHEMA}))
+         WHERE NOT $2 AND p.prokind IN ('f','p') AND ($1 = n.nspname OR ($1 IS NULL AND {USER_SCHEMA}))
            AND has_schema_privilege(n.oid, 'USAGE')
          ORDER BY schema, kind, name, detail LIMIT 5000"))
-        .bind(schema).fetch_all(&pool).await.map_err(errors::query)?;
+        .bind(schema).bind(relations_only).fetch_all(&pool).await.map_err(errors::query)?;
     rows.into_iter()
         .map(|row| {
             let kind: &str = row.get("kind");

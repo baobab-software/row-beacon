@@ -10,6 +10,7 @@ export function DatabaseSelectors({
   setSchema,
   labels = false,
   allowSchema = true,
+  allSchemas = false,
   disabled = false,
   connectionRef,
 }: {
@@ -18,6 +19,7 @@ export function DatabaseSelectors({
   setSchema: (schema: string) => void;
   labels?: boolean;
   allowSchema?: boolean;
+  allSchemas?: boolean;
   disabled?: boolean;
   connectionRef?: React.Ref<HTMLButtonElement>;
 }) {
@@ -74,7 +76,9 @@ export function DatabaseSelectors({
           onChange={(event) => setSchema(event.target.value)}
           triggerClassName="text-xs"
         >
-          <option value="">Select schema...</option>
+          <option value="">
+            {allSchemas ? "All schemas" : "Select schema..."}
+          </option>
           {catalog.schemas.map((name) => (
             <option key={name} value={name}>
               {name}

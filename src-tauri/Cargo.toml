@@ -1,6 +1,6 @@
 [package]
 name = "row-beacon"
-version = "0.5.0"
+version = "0.6.0"
 description = "A multi-database desktop client by Baobab Software for exploring schemas, browsing tables, and reviewing SQL before it runs."
 authors = ["Baobab Software"]
 edition = "2024"
@@ -40,6 +40,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 tempfile = "3"
+sha2 = "0.10"
+hex = "0.4"
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
+printpdf = { version = "0.13", default-features = false }
 
 [features]
 # Enables the in-memory credential provider for integration tests only.

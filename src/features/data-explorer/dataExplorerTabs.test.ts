@@ -33,6 +33,18 @@ describe("data explorer tabs", () => {
     expect(result.activeKey).toBe(tableTabKey(customers));
   });
 
+  it("reuses a catalog tab when opening the same table through a foreign key", () => {
+    const catalog = {
+      ...table("users"),
+      id: "postgresql://app/public/table/users",
+      detail: null,
+    };
+    const existing = [catalog];
+    const opened = openTableTab(existing, table("users"));
+    expect(opened.tabs).toBe(existing);
+    expect(opened.activeKey).toBe(catalog.id);
+  });
+
   it("treats same-named tables in different schemas as separate tabs", () => {
     const publicUsers = table("users", "public");
     const analyticsUsers = table("users", "analytics");

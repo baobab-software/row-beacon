@@ -88,6 +88,7 @@ pub trait DatabaseConnection: Send + Sync {
         &self,
         database: &str,
         schema: Option<&str>,
+        relations_only: bool,
     ) -> AppResult<Vec<ObjectSummary>>;
     async fn describe_table(
         &self,

@@ -8,6 +8,7 @@ import {
   WorkspaceSelect,
 } from "../../components/ui/WorkspaceControls";
 import { operationMessage } from "../database/service";
+import { FindingEvidenceLinks } from "../evidence/FindingEvidenceLinks";
 import {
   investigations,
   label,
@@ -163,6 +164,11 @@ export function InvestigationEntries({
                   );
                 })}
               </div>
+              <FindingEvidenceLinks
+                investigationId={item.id}
+                findingId={entry.id}
+                writable={writable}
+              />
             </>
           )}
           {entry.body.kind === "note" && (

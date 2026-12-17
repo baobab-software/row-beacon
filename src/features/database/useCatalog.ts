@@ -9,7 +9,10 @@ interface Load<T> {
   error?: string;
 }
 
-export function useCatalog(enabled = true) {
+export function useCatalog(
+  enabled = true,
+  { relationsOnly = false }: { relationsOnly?: boolean } = {},
+) {
   const { profiles, activeId, selectConnection, refresh, sessions } =
     useDatabaseWorkspace();
   const profile = profiles.find(({ id }) => id === activeId);
@@ -34,7 +37,12 @@ export function useCatalog(enabled = true) {
     choice.key === connectionKey
       ? choice.database
       : session?.databaseName || profile?.config.database || databases[0] || "";
-  const catalogKey = JSON.stringify([connectionKey, database, version]);
+  const catalogKey = JSON.stringify([
+    connectionKey,
+    database,
+    version,
+    relationsOnly,
+  ]);
   const schemas = listing.key === catalogKey ? (listing.data ?? []) : [];
   const connected = !!session;
 
@@ -107,7 +115,7 @@ export function useCatalog(enabled = true) {
     )
       return;
     setObjects((current) => ({ ...current, [schema]: { key: catalogKey } }));
-    void databaseService.objects(id, database, schema).then(
+    void databaseService.objects(id, database, schema, relationsOnly).then(
       (data) =>
         setObjects((current) =>
           current[schema]?.key === catalogKey

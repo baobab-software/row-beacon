@@ -153,6 +153,7 @@ pub async fn list_database_objects(
     id: String,
     database: String,
     schema: Option<String>,
+    relations_only: Option<bool>,
 ) -> AppResult<Vec<ObjectSummary>> {
     if let Some(schema) = &schema {
         validate_identifier(schema, "schema")?;
@@ -164,7 +165,11 @@ pub async fn list_database_objects(
         .live_connection(&workspace, &id)
         .await?;
     let objects = connection
-        .list_objects(&database, schema.as_deref())
+        .list_objects(
+            &database,
+            schema.as_deref(),
+            relations_only.unwrap_or(false),
+        )
         .await?;
     let kind = schema
         .as_ref()

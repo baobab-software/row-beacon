@@ -237,7 +237,7 @@ mod integration_tests {
         let schemas = connection.list_schemas(&config.database).await.unwrap();
         assert!(schemas.iter().any(|name| name == "analytics"));
         let objects = connection
-            .list_objects(&config.database, Some("public"))
+            .list_objects(&config.database, Some("public"), false)
             .await
             .unwrap();
         assert!(objects.iter().any(
@@ -247,6 +247,52 @@ mod integration_tests {
             objects
                 .iter()
                 .any(|object| object.name == "record_audit" && object.kind.as_str() == "procedure")
+        );
+        let public_relations = connection
+            .list_objects(&config.database, Some("public"), true)
+            .await
+            .unwrap();
+        assert!(
+            public_relations
+                .iter()
+                .any(|object| object.name == "orders")
+        );
+        assert!(
+            public_relations
+                .iter()
+                .any(|object| object.name == "customer_order_summary")
+        );
+        assert!(
+            public_relations
+                .iter()
+                .all(|object| object.schema == "public"
+                    && matches!(
+                        object.kind.as_str(),
+                        "table" | "foreign_table" | "view" | "materialized_view"
+                    ))
+        );
+        let analytics_objects = connection
+            .list_objects(&config.database, Some("analytics"), false)
+            .await
+            .unwrap();
+        assert!(
+            analytics_objects
+                .iter()
+                .any(|object| object.kind.as_str() == "sequence")
+        );
+        let analytics_relations = connection
+            .list_objects(&config.database, Some("analytics"), true)
+            .await
+            .unwrap();
+        assert!(
+            analytics_relations
+                .iter()
+                .any(|object| object.kind.as_str() == "materialized_view")
+        );
+        assert!(
+            analytics_relations
+                .iter()
+                .all(|object| object.kind.as_str() != "sequence")
         );
         let table = connection
             .describe_table(&config.database, "public", "orders")

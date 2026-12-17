@@ -11,7 +11,11 @@ import { secondaryButton } from "../../components/ui/WorkspaceButtons";
 import { Feedback } from "../../components/ui/WorkspaceControls";
 import { ConnectionWizard } from "../connections/ConnectionWizard";
 import { DatabaseContext, type WizardRequest } from "../database/context";
-import { databaseService, operationMessage } from "../database/service";
+import {
+  databaseService,
+  errorCode,
+  operationMessage,
+} from "../database/service";
 import type { ConnectionProfile, WorkspaceData } from "../database/types";
 import { OverviewPage } from "../overview/OverviewPage";
 import type { OpenQuery } from "../sql-editor/SqlEditorPage";
@@ -34,6 +38,10 @@ const VerificationPage = lazy(() => import("../verification/VerificationPage"));
 const InvestigationsPage = lazy(
   () => import("../investigations/InvestigationsPage"),
 );
+const EvidencePage = lazy(() => import("../evidence/EvidencePage"));
+const ReportsPage = lazy(() => import("../reports/ReportsPage"));
+const BundlesPage = lazy(() => import("../bundles/BundlesPage"));
+const StoragePage = lazy(() => import("../evidence/StoragePage"));
 const SqlEditorPage = lazy(() => import("../sql-editor/SqlEditorPage"));
 const DataExplorerPage = lazy(
   () => import("../data-explorer/DataExplorerPage"),
@@ -159,7 +167,13 @@ export function WorkspacePage({
     id: string,
     page: "/sql-editor" | "/data-explorer" = "/data-explorer",
   ) {
-    await databaseService.open(id);
+    if (!data.activeSessions.some(({ connectionId }) => connectionId === id)) {
+      try {
+        await databaseService.open(id);
+      } catch (failure) {
+        if (errorCode(failure) !== "SESSION_ALREADY_EXISTS") throw failure;
+      }
+    }
     selectConnection(id);
     window.location.hash = workspaceHref(page);
     await refresh();
@@ -252,6 +266,10 @@ export function WorkspacePage({
           {route.path === "/data-explorer" && <DataExplorerPage />}
           {route.path === "/investigations" && <InvestigationsPage />}
           {route.path === "/verification" && <VerificationPage />}
+          {route.path === "/evidence" && <EvidencePage />}
+          {route.path === "/reports" && <ReportsPage />}
+          {route.path === "/bundles" && <BundlesPage />}
+          {route.path === "/storage" && <StoragePage />}
           {route.path === "/query-history" && (
             <div className="grid gap-3">
               <h1 className="text-[26px] font-semibold tracking-[-0.04em]">

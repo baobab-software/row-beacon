@@ -123,6 +123,9 @@ impl AppState {
         std::fs::create_dir_all(&data_dir).map_err(|_| AppError::storage())?;
         std::fs::create_dir_all(data_dir.join("exports")).map_err(|_| AppError::storage())?;
         std::fs::create_dir_all(data_dir.join("logs")).map_err(|_| AppError::storage())?;
+        for directory in ["evidence", "reports", "bundles", "reviews"] {
+            std::fs::create_dir_all(data_dir.join(directory)).map_err(|_| AppError::storage())?;
+        }
         emit(
             app,
             "application-directory",

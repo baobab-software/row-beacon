@@ -1,0 +1,131 @@
+{
+  "content": {
+    "applicationVersion": "0.6.0",
+    "evidence": [
+      {
+        "capturedAt": "2026-12-17T07:59:41.813Z",
+        "contentHash": "c84f27d79a05fec5f73131121a879602fc594267f008213500942464650f985e",
+        "evidenceType": "query_result",
+        "id": "571df215-9f54-4cfc-b526-da62fb38bf31",
+        "integrityStatus": "verified",
+        "redactionStatus": "none",
+        "reference": "RB-EV-00001",
+        "sensitivity": "confidential",
+        "title": "Selected evidence"
+      }
+    ],
+    "findings": [
+      {
+        "createdAt": "2026-12-17T07:59:41.811Z",
+        "description": "Recorded observation",
+        "id": "10a44d5c-be8d-4a65-968c-9ef98d9ced48",
+        "severity": "high",
+        "status": "observation",
+        "title": "Selected finding",
+        "updatedAt": "2026-12-17T07:59:41.811Z"
+      }
+    ],
+    "generatedAt": "2026-12-17T07:59:41.821Z",
+    "investigationId": "89174425-dec6-456b-82f5-b9c3f68c5b0d",
+    "investigationReference": "INV-89174425DEC6456B82F5B9C3F68C5B0D",
+    "sections": [
+      {
+        "body": "This report records 1 selected finding(s), 1 selected evidence item(s), and 0 verification run(s) for INV-89174425DEC6456B82F5B9C3F68C5B0D (Bundle investigation).\nNo conclusion is asserted beyond the recorded status of each item. Every finding remains in the review status explicitly assigned by the user.",
+        "key": "executive_summary",
+        "title": "Executive summary"
+      },
+      {
+        "body": "Reference: INV-89174425DEC6456B82F5B9C3F68C5B0D\nTitle: Bundle investigation\nStatus: open\nPriority: high\nCategory: Other\nCreated: 2026-12-17T07:59:41.807Z\nUpdated: 2026-12-17T07:59:41.811Z",
+        "key": "investigation_reference",
+        "title": "Investigation reference"
+      },
+      {
+        "body": "Verify bundle round trip",
+        "key": "objective",
+        "title": "Investigation objective"
+      },
+      {
+        "body": "Synthetic scope",
+        "key": "scope",
+        "title": "Investigation scope"
+      },
+      {
+        "body": "- Connection profile: Synthetic read-only (environment: development)\n- RB-EV-00001: Selected evidence",
+        "key": "environments",
+        "title": "Database environments examined"
+      },
+      {
+        "body": "RowBeacon captured the selected facts locally from user-selected read-only workspace data and user-provided attachments. Structured evidence was serialized in a versioned canonical JSON format and stored with a SHA-256 digest. Integrity checks compare managed content against the recorded digest and size; they do not establish authorship, authenticity, trusted time, or a formal chain of custody.",
+        "key": "methodology",
+        "title": "Investigation methodology"
+      },
+      {
+        "body": "Investigation created at 2026-12-17T07:59:41.807Z. Last updated at 2026-12-17T07:59:41.811Z. Resolved at: not resolved. Archived at: not archived.\nSelected evidence capture times:\n- 2026-12-17T07:59:41.813Z · RB-EV-00001 · Selected evidence",
+        "key": "timeline",
+        "title": "Timeline"
+      },
+      {
+        "body": "- [HIGH · observation] Selected finding: Recorded observation",
+        "key": "observations",
+        "title": "Observations"
+      },
+      {
+        "body": "No findings were selected for this report.",
+        "key": "verified_findings",
+        "title": "Verified findings"
+      },
+      {
+        "body": "No verification runs were recorded for this investigation.",
+        "key": "verification_results",
+        "title": "Verification results"
+      },
+      {
+        "body": "- RB-EV-00001 · Selected evidence · query result · captured 2026-12-17T07:59:41.813Z · integrity: verified · sensitivity: confidential · redaction: none · SHA-256: c84f27d79a05fec5f73131121a879602fc594267f008213500942464650f985e",
+        "key": "supporting_evidence",
+        "title": "Supporting evidence"
+      },
+      {
+        "body": "No content was entered for this section.",
+        "key": "before_after",
+        "title": "Before-and-after comparisons"
+      },
+      {
+        "body": "No recommendations were entered. Add factual, user-reviewed recommendations before finalizing this report.",
+        "key": "recommendations",
+        "title": "Recommendations"
+      },
+      {
+        "body": "Investigation status: open. Resolved at: not resolved. This section reports the recorded workflow status only; it does not certify that underlying data or business issues are resolved.",
+        "key": "resolution_status",
+        "title": "Resolution status"
+      },
+      {
+        "body": "Evidence hashes establish whether stored content matches a known SHA-256 digest and size. RowBeacon does not provide public-key signatures, trusted timestamps, notarization, or tamper-proof storage. Verification rules evaluate configured database queries and do not prove business correctness or accounting settlement. Findings are verified only by explicit user action; verification run outcomes never change finding status automatically. Attachments and imported bundles are treated as untrusted data.",
+        "key": "limitations",
+        "title": "Limitations"
+      },
+      {
+        "body": "- RB-EV-00001 · SHA-256 c84f27d79a05fec5f73131121a879602fc594267f008213500942464650f985e",
+        "key": "evidence_references",
+        "title": "Evidence references"
+      },
+      {
+        "body": "Generated by RowBeacon 0.6.0 at 2026-12-17T07:59:41.821Z. Evidence format version 1. Bundles contain a versioned manifest and SHA-256 checksums for each included file.",
+        "key": "appendix",
+        "title": "Appendix"
+      }
+    ],
+    "templateId": "incident_investigation",
+    "templateVersion": 1,
+    "title": "Bundle report",
+    "verificationRuns": []
+  },
+  "contentHash": "eb71330d642952860a41587c762822971e9d02cce601acb921667f6707c59b6f",
+  "exportedAt": "2026-12-17T07:59:42.034Z",
+  "format": "rowbeacon-report-export",
+  "formatVersion": 1,
+  "hashAlgorithm": "sha256",
+  "reportReference": "RB-RPT-00001",
+  "revision": 1,
+  "revisionStatus": "finalized"
+}

@@ -4,10 +4,19 @@ import {
   Feedback,
   fieldControl,
   primaryButton,
+  WorkspaceDialog,
   WorkspaceSelect,
 } from "../../components/ui/WorkspaceControls";
 import { cellText, ResultTable } from "../database/ResultTable";
 import { operationMessage } from "../database/service";
+import {
+  evidence,
+  sensitivities,
+  sensitivityHint,
+  sensitivityLabel,
+  type Sensitivity,
+  type SensitivitySuggestion,
+} from "../evidence/service";
 import {
   investigations,
   recordLabel,
@@ -53,6 +62,14 @@ export function InvestigationRecords({
   const [loading, setLoading] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [graphSearch, setGraphSearch] = useState("");
+  const [captureOpen, setCaptureOpen] = useState(false);
+  const [captureTitle, setCaptureTitle] = useState("");
+  const [captureDescription, setCaptureDescription] = useState("");
+  const [captureSensitivity, setCaptureSensitivity] =
+    useState<Sensitivity>("unclassified");
+  const [suggestions, setSuggestions] = useState<SensitivitySuggestion[]>([]);
+  const [capturing, setCapturing] = useState(false);
+  const [notice, setNotice] = useState<string>();
   const sequence = useRef(0);
 
   useEffect(() => {
@@ -437,6 +454,33 @@ export function InvestigationRecords({
                     ? "Bookmarked"
                     : "Bookmark live record"}
                 </button>
+                <button
+                  type="button"
+                  className={`w-fit ${secondaryButton}`}
+                  onClick={() => {
+                    setCaptureTitle(
+                      `${selected.schema}.${selected.table} record`,
+                    );
+                    setCaptureDescription(
+                      `Captured from ${recordLabel(selected)}.`,
+                    );
+                    setCaptureOpen(true);
+                    setError(undefined);
+                    setNotice(undefined);
+                    void sensitivityHint(
+                      inspected.data.columns.map(({ name }) => name),
+                    ).then(
+                      (hint) => {
+                        setSuggestions(hint.suggestions);
+                        if (hint.sensitivity)
+                          setCaptureSensitivity(hint.sensitivity);
+                      },
+                      () => undefined,
+                    );
+                  }}
+                >
+                  Capture as evidence
+                </button>
                 <div className="flex flex-wrap gap-2">
                   {inspected.relationships.flatMap((edge) =>
                     ([true, false] as const)
@@ -584,6 +628,119 @@ export function InvestigationRecords({
             </div>
           </details>
         </section>
+      )}
+      {error && !captureOpen && <Feedback message={error} error />}
+      {notice && !captureOpen && <Feedback message={notice} />}
+      {captureOpen && selected && inspected && (
+        <WorkspaceDialog
+          title="Capture database record as evidence"
+          description="Copies the inspected record into managed storage and records a SHA-256 digest. The stored evidence is immutable."
+          close={() => !capturing && setCaptureOpen(false)}
+          busy={capturing}
+        >
+          <form
+            className="grid gap-3 p-4 text-xs"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!inspected.data.rows.length) return;
+              setCapturing(true);
+              setError(undefined);
+              void evidence
+                .captureRecords({
+                  investigationId: item.id,
+                  connectionId: selected.connectionId,
+                  database: selected.database,
+                  schema: selected.schema,
+                  table: selected.table,
+                  title: captureTitle.trim(),
+                  description: captureDescription,
+                  sensitivity: captureSensitivity,
+                  columns: inspected.data.columns,
+                  rows: inspected.data.rows,
+                  truncated: false,
+                })
+                .then(
+                  (created) => {
+                    setCaptureOpen(false);
+                    setNotice(`Captured ${created.reference} as evidence.`);
+                  },
+                  (failure) => {
+                    setError(
+                      operationMessage(
+                        failure,
+                        "Could not capture the record.",
+                      ),
+                    );
+                  },
+                )
+                .finally(() => setCapturing(false));
+            }}
+          >
+            {error && <Feedback message={error} error />}
+            {suggestions.length > 0 && (
+              <div className="grid gap-1 rounded-lg border border-workspace-warning/40 bg-workspace-warning/10 p-2">
+                <p className="font-semibold">Sensitivity suggestions</p>
+                {suggestions.map((suggestion) => (
+                  <p key={`${suggestion.field}/${suggestion.category}`}>
+                    <span className="font-mono">{suggestion.field}</span>:{" "}
+                    {suggestion.reason}
+                  </p>
+                ))}
+              </div>
+            )}
+            <label className="grid gap-1">
+              Title
+              <input
+                required
+                maxLength={200}
+                className={fieldControl}
+                value={captureTitle}
+                onChange={(event) => setCaptureTitle(event.target.value)}
+              />
+            </label>
+            <label className="grid gap-1">
+              Description
+              <textarea
+                maxLength={4000}
+                className={`min-h-16 ${fieldControl}`}
+                value={captureDescription}
+                onChange={(event) => setCaptureDescription(event.target.value)}
+              />
+            </label>
+            <label className="grid gap-1">
+              Sensitivity
+              <WorkspaceSelect
+                value={captureSensitivity}
+                onChange={(event) =>
+                  setCaptureSensitivity(event.target.value as Sensitivity)
+                }
+              >
+                {sensitivities.map((value) => (
+                  <option key={value} value={value}>
+                    {sensitivityLabel(value)}
+                  </option>
+                ))}
+              </WorkspaceSelect>
+            </label>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                className={secondaryButton}
+                disabled={capturing}
+                onClick={() => setCaptureOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className={primaryButton}
+                disabled={capturing}
+              >
+                Capture evidence
+              </button>
+            </div>
+          </form>
+        </WorkspaceDialog>
       )}
     </section>
   );

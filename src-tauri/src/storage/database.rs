@@ -50,6 +50,14 @@ impl Storage {
         &self.path
     }
 
+    /// Directory that contains the local database and managed evidence storage.
+    pub fn data_dir(&self) -> &Path {
+        self.path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+    }
+
     pub async fn close(&self) {
         self.pool.close().await;
     }

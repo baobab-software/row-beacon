@@ -40,8 +40,17 @@ import type {
   BrowseOptions,
   BrowseResult,
   DatabaseObject,
+  TableStructure,
 } from "../database/types";
 import { TableInspector } from "./TableInspector";
+import {
+  browsableObjectsInSchema,
+  filterForRelationship,
+  isBrowsableObject,
+  objectsInSchema,
+  referencesFrom,
+  type RelationshipFilters,
+} from "./relationships";
 import { useCatalog } from "../database/useCatalog";
 import { closeTableTab, openTableTab, tableTabKey } from "./dataExplorerTabs";
 import {
@@ -53,23 +62,24 @@ import {
   storeObjectsPanelWidth,
 } from "./objectPanelLayout";
 
-const browsable = new Set([
-  "table",
-  "foreign_table",
-  "view",
-  "materialized_view",
-]);
-
 function Preview({
   object,
   id,
   database,
   visible,
+  initialFilters,
+  openRelated,
 }: {
   object: DatabaseObject;
   id: string;
   database: string;
   visible: boolean;
+  initialFilters?: RelationshipFilters;
+  openRelated: (
+    schema: string,
+    table: string,
+    filters?: RelationshipFilters,
+  ) => void;
 }) {
   const [hidden, setHidden] = useState<number[]>([]);
   const [showFilter, setShowFilter] = useState(false);
@@ -78,7 +88,11 @@ function Preview({
   const [operator, setOperator] = useState<
     "contains" | "eq" | "is_null" | "is_not_null"
   >("contains");
-  const [filters, setFilters] = useState<BrowseOptions["filters"]>();
+  const [filters, setFilters] =
+    useState<BrowseOptions["filters"]>(initialFilters);
+  const [structure, setStructure] = useState<TableStructure>();
+  const [structureError, setStructureError] = useState<string>();
+  const [structureVersion, setStructureVersion] = useState(0);
   const [sort, setSort] = useState({ column: "", descending: false });
   const [offsets, setOffsets] = useState([0]);
   const [version, setVersion] = useState(0);
@@ -99,10 +113,44 @@ function Preview({
     offset,
     version,
   ]);
-  const available = browsable.has(object.kind);
+  const available = isBrowsableObject(object);
   const columns = response?.data?.columns ?? [];
   const result = response?.key === requestKey ? response.data : undefined;
   const error = response?.key === requestKey ? response.error : undefined;
+  const outgoing =
+    structure?.relationships.filter((item) => referencesFrom(object, item)) ??
+    [];
+  const relatedColumns = new Set(
+    outgoing.flatMap((item) => item.sourceColumns),
+  );
+
+  useEffect(() => {
+    if (!visible || !available || structure || structureError) return;
+    let live = true;
+    void databaseService.structure(id, database, object).then(
+      (data) => {
+        if (live) setStructure(data);
+      },
+      (failure) => {
+        if (live)
+          setStructureError(
+            operationMessage(failure, "Could not read table metadata."),
+          );
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [
+    available,
+    database,
+    id,
+    object,
+    structure,
+    structureError,
+    structureVersion,
+    visible,
+  ]);
 
   useEffect(() => {
     if (!visible || !available || panel !== "data") return;
@@ -179,7 +227,12 @@ function Preview({
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setVersion(version + 1)}
+              onClick={() => {
+                setVersion((current) => current + 1);
+                setStructure(undefined);
+                setStructureError(undefined);
+                setStructureVersion((current) => current + 1);
+              }}
               className={secondaryButton}
             >
               <RefreshCw size={13} /> Refresh
@@ -226,7 +279,8 @@ function Preview({
               onClick={() => setShowFilter(!showFilter)}
               className={secondaryButton}
             >
-              <Filter size={13} /> Filter{filters?.length ? " (1)" : ""}
+              <Filter size={13} /> Filter
+              {filters?.length ? ` (${filters.length})` : ""}
             </button>
             <details className="relative">
               <summary
@@ -266,14 +320,49 @@ function Preview({
         )}
       </div>
       {panel === "structure" ? (
-        <TableInspector
-          key={requestKey}
-          id={id}
-          database={database}
-          object={object}
-        />
+        structure ? (
+          <TableInspector structure={structure} openRelated={openRelated} />
+        ) : structureError ? (
+          <div className="grid gap-2 p-3">
+            <Feedback message={structureError} error />
+            <button
+              type="button"
+              className={`w-fit ${secondaryButton}`}
+              onClick={() => setStructureError(undefined)}
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <p role="status" className="p-4 text-sm text-workspace-secondary">
+            Reading table structure…
+          </p>
+        )
       ) : (
         <>
+          {initialFilters && filters === initialFilters && (
+            <div className="flex flex-wrap items-center gap-2 border-b border-workspace-border px-3 py-2 text-xs">
+              <span className="text-workspace-secondary">Related rows</span>
+              {initialFilters.map(({ column, value }) => (
+                <code
+                  key={column}
+                  className="max-w-full break-all rounded bg-workspace-elevated px-2 py-1"
+                >
+                  {column} = {JSON.stringify(value)}
+                </code>
+              ))}
+              <button
+                type="button"
+                className={secondaryButton}
+                onClick={() => {
+                  setFilters(undefined);
+                  setOffsets([0]);
+                }}
+              >
+                Clear relationship filter
+              </button>
+            </div>
+          )}
           {showFilter && (
             <form
               className="flex flex-wrap gap-2 border-b border-workspace-border p-2.5"
@@ -346,6 +435,29 @@ function Preview({
                 result={result}
                 label="Table preview"
                 offset={offset}
+                relatedColumns={relatedColumns}
+                cellActions={(row, column) =>
+                  outgoing.flatMap((item) => {
+                    if (!item.sourceColumns.includes(column)) return [];
+                    const match = filterForRelationship(
+                      item,
+                      result.columns,
+                      row,
+                    );
+                    if (!match) return [];
+                    return [
+                      {
+                        label: `Open ${item.targetSchema}.${item.targetTable} (${item.targetColumns.join(", ")})`,
+                        select: () =>
+                          openRelated(
+                            item.targetSchema,
+                            item.targetTable,
+                            match,
+                          ),
+                      },
+                    ];
+                  })
+                }
                 columns={result.columns.flatMap((_, index) =>
                   hidden.includes(index) ? [] : [index],
                 )}
@@ -392,8 +504,17 @@ function Preview({
 
 export default function DataExplorerPage() {
   const { profiles } = useDatabaseWorkspace();
-  const catalog = useCatalog();
-  const [schema, setSchema] = useState("");
+  const catalog = useCatalog(true, { relationsOnly: true });
+  const [schemaChoice, setSchemaChoice] = useState({ scope: "", schema: "" });
+  const [tabFilters, setTabFilters] = useState<
+    Record<
+      string,
+      {
+        filters: RelationshipFilters;
+        version: number;
+      }
+    >
+  >({});
   const [tabs, setTabs] = useState<DatabaseObject[]>([]);
   const [tabsScope, setTabsScope] = useState("");
   const [activeKey, setActiveKey] = useState("");
@@ -418,19 +539,62 @@ export default function DataExplorerPage() {
   const connection = catalog.profile;
   const scopeKey = JSON.stringify([connection?.id, catalog.database]);
   const openTabs = tabsScope === scopeKey ? tabs : [];
-  const activeTab = openTabs.find((tab) => tableTabKey(tab) === activeKey);
+  const selectedSchema =
+    schemaChoice.scope === scopeKey ? schemaChoice.schema : "";
+  const visibleTabs = objectsInSchema(openTabs, selectedSchema);
+  const activeTab =
+    visibleTabs.find((tab) => tableTabKey(tab) === activeKey) ?? visibleTabs[0];
   const activeTabKey = activeTab ? tableTabKey(activeTab) : "";
   const connectionId = connection?.id;
   const database = catalog.database;
-  const selectedSchema = catalog.schemas.includes(schema) ? schema : "";
   const [openSchemas, setOpenSchemas] = useState<string[]>([]);
   const [searchAll, setSearchAll] = useState(false);
 
-  function openTab(object: DatabaseObject) {
+  function selectSchema(schema: string) {
+    setSchemaChoice({ scope: scopeKey, schema });
+    setSearchAll(false);
+    if (schema) catalog.loadSchema(schema);
+  }
+
+  function openTab(object: DatabaseObject, filters?: RelationshipFilters) {
     const next = openTableTab(openTabs, object);
     setTabsScope(scopeKey);
     setTabs(next.tabs);
     setActiveKey(next.activeKey);
+    if (filters) {
+      setTabFilters((current) => {
+        const tab = tabsScope === scopeKey ? current : {};
+        return {
+          ...tab,
+          [next.activeKey]: {
+            filters,
+            version: (tab[next.activeKey]?.version ?? 0) + 1,
+          },
+        };
+      });
+    } else if (tabsScope !== scopeKey) {
+      setTabFilters({});
+    }
+  }
+
+  function openRelated(
+    schema: string,
+    table: string,
+    filters?: RelationshipFilters,
+  ) {
+    if (selectedSchema && selectedSchema !== schema) {
+      selectSchema(schema);
+      setSearch("");
+    }
+    const object = catalog
+      .schemaObjects(schema)
+      ?.data?.find(
+        (item) =>
+          item.schema === schema &&
+          item.name === table &&
+          isBrowsableObject(item),
+      ) ?? { schema, name: table, kind: "table" };
+    openTab(object, filters);
   }
 
   function closeTab(key: string) {
@@ -438,6 +602,11 @@ export default function DataExplorerPage() {
     setTabsScope(scopeKey);
     setTabs(next.tabs);
     setActiveKey(next.activeKey);
+    setTabFilters((current) => {
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
   }
 
   useEffect(() => {
@@ -504,9 +673,7 @@ export default function DataExplorerPage() {
     setObjectsWidth(clampObjectsPanelWidth(next, containerWidth));
   }
 
-  const groups = catalog.schemas.filter(
-    (name) => !selectedSchema || name === selectedSchema,
-  );
+  const groups = selectedSchema ? [selectedSchema] : catalog.schemas;
   const found = search.trim().toLowerCase();
 
   return (
@@ -518,10 +685,8 @@ export default function DataExplorerPage() {
       <DatabaseSelectors
         catalog={catalog}
         schema={selectedSchema}
-        setSchema={(name) => {
-          setSchema(name);
-          if (name) catalog.loadSchema(name);
-        }}
+        setSchema={selectSchema}
+        allSchemas
         labels
         connectionRef={connectionInput}
       />
@@ -590,7 +755,7 @@ export default function DataExplorerPage() {
               >
                 <RefreshCw size={13} /> Refresh schema
               </button>
-              {found && !searchAll && (
+              {found && !selectedSchema && !searchAll && (
                 <button
                   type="button"
                   className={secondaryButton}
@@ -622,7 +787,10 @@ export default function DataExplorerPage() {
               )}
               {groups.map((name) => {
                 const loaded = catalog.schemaObjects(name);
-                const items = loaded?.data ?? [];
+                const items = browsableObjectsInSchema(
+                  loaded?.data ?? [],
+                  name,
+                );
                 const expanded =
                   openSchemas.includes(name) ||
                   selectedSchema === name ||
@@ -748,8 +916,8 @@ export default function DataExplorerPage() {
             aria-label="Open tables"
             className="flex items-center gap-1 overflow-x-auto border-b border-workspace-border px-2"
           >
-            {openTabs.length ? (
-              openTabs.map((tab) => {
+            {visibleTabs.length ? (
+              visibleTabs.map((tab) => {
                 const key = tableTabKey(tab);
                 const active = key === activeTabKey;
                 return (
@@ -840,27 +1008,7 @@ export default function DataExplorerPage() {
                 )}
               </EmptyState>
             </div>
-          ) : openTabs.length ? (
-            openTabs.map((tab) => {
-              const key = tableTabKey(tab);
-              const active = key === activeTabKey;
-              return (
-                <div
-                  key={key}
-                  className={active ? "flex min-h-0 flex-1 flex-col" : "hidden"}
-                >
-                  {connectionId && catalog.connected && (
-                    <Preview
-                      object={tab}
-                      id={connectionId}
-                      database={database}
-                      visible={active}
-                    />
-                  )}
-                </div>
-              );
-            })
-          ) : (
+          ) : !activeTab ? (
             <div className="grid grow place-items-center">
               <EmptyState
                 icon={Table2}
@@ -878,7 +1026,29 @@ export default function DataExplorerPage() {
                 )}
               </EmptyState>
             </div>
-          )}
+          ) : null}
+          {openTabs.map((tab) => {
+            const key = tableTabKey(tab);
+            const active = key === activeTabKey;
+            return (
+              <div
+                key={key}
+                className={active ? "flex min-h-0 flex-1 flex-col" : "hidden"}
+              >
+                {connectionId && catalog.connected && (
+                  <Preview
+                    key={tabFilters[key]?.version ?? 0}
+                    object={tab}
+                    initialFilters={tabFilters[key]?.filters}
+                    openRelated={openRelated}
+                    id={connectionId}
+                    database={database}
+                    visible={active}
+                  />
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
     </section>

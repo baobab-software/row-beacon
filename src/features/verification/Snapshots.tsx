@@ -30,8 +30,8 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
   const [baseline, setBaseline] = useState("");
   const [followup, setFollowup] = useState("");
   const [difference, setDifference] = useState<DatasetDifference>();
-  const comparisonToken = useRef(0);
-  const inspectionToken = useRef(0);
+  const comparisonRequest = useRef(0);
+  const inspectionRequest = useRef(0);
   const [view, setView] = useState<{
     item: SnapshotSummary;
     data: SnapshotData;
@@ -104,14 +104,14 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
               type="button"
               className={secondaryButton}
               onClick={() => {
-                const token = ++inspectionToken.current;
+                const requestId = ++inspectionRequest.current;
                 void snapshots.data(item.id).then(
                   (data) => {
-                    if (inspectionToken.current === token)
+                    if (inspectionRequest.current === requestId)
                       setView({ item, data });
                   },
                   (error) => {
-                    if (inspectionToken.current === token) failure(error);
+                    if (inspectionRequest.current === requestId) failure(error);
                   },
                 );
               }}
@@ -133,7 +133,7 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
           <WorkspaceSelect
             value={baseline}
             onChange={(event) => {
-              comparisonToken.current += 1;
+              comparisonRequest.current += 1;
               setBaseline(event.target.value);
               setDifference(undefined);
             }}
@@ -155,7 +155,7 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
           <WorkspaceSelect
             value={followup}
             onChange={(event) => {
-              comparisonToken.current += 1;
+              comparisonRequest.current += 1;
               setFollowup(event.target.value);
               setDifference(undefined);
             }}
@@ -181,15 +181,16 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
         disabled={!baseline || !followup || baseline === followup}
         className={`w-fit ${secondaryButton}`}
         onClick={() => {
-          const token = ++comparisonToken.current;
+          const requestId = ++comparisonRequest.current;
           setError(undefined);
           setDifference(undefined);
           void snapshots.compare(baseline, followup).then(
             (result) => {
-              if (comparisonToken.current === token) setDifference(result);
+              if (comparisonRequest.current === requestId)
+                setDifference(result);
             },
             (error) => {
-              if (comparisonToken.current === token) failure(error);
+              if (comparisonRequest.current === requestId) failure(error);
             },
           );
         }}
@@ -361,7 +362,7 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
         <WorkspaceDialog
           title={view.item.source.name}
           close={() => {
-            inspectionToken.current += 1;
+            inspectionRequest.current += 1;
             setView(undefined);
           }}
         >
@@ -413,8 +414,8 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
               type="button"
               className={primaryButton}
               onClick={() => {
-                comparisonToken.current += 1;
-                inspectionToken.current += 1;
+                comparisonRequest.current += 1;
+                inspectionRequest.current += 1;
                 void snapshots.remove(deleting.id).then(
                   () => {
                     if (baseline === deleting.id) setBaseline("");

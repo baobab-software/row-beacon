@@ -5,6 +5,27 @@ All notable changes to RowBeacon are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - Unreleased
+
+### Added
+
+- Added a local evidence library with managed content files, SHA-256 integrity records, capture from database records and verification runs, local attachment import, preview, activity history, storage usage and deletion.
+- Added redaction preview and immutable derived redaction copies for structured evidence, plus advisory sensitivity suggestions from field names.
+- Added evidence link/unlink references on investigation findings without changing finding review status or auto-verifying findings.
+- Added five built-in report templates, draft generation from selected findings/evidence/verification runs, draft editing, immutable finalized revisions, revision history and PDF/HTML/JSON exports.
+- Added PDF rendering with embedded Noto Sans, text wrapping, tables, Unicode support, pagination and page numbers.
+- Added portable ZIP evidence bundles with a versioned manifest and per-entry SHA-256 checksums, hardened import validation, isolated review storage and post-import integrity verification.
+- Added Evidence Library/Detail, Reports, Bundles and Storage workspace views, plus capture and evidence-link actions in investigation and verification views.
+- Added migration 0008 for evidence, reports, templates, revisions, bundles and imported reviews, with managed `evidence`, `reports`, `bundles` and `reviews` directories.
+- Added example report artifacts and an example evidence bundle under `docs/examples/`.
+
+### Security
+
+- Evidence, report and bundle paths are relative and restricted to managed roots with canonical containment checks; writes are atomic.
+- Bundle import rejects traversal, absolute paths, symlinks, special files, duplicates, oversized entries/archives, excessive compression ratios, unsupported formats and checksum/size mismatches before accepting a review.
+- HTML exports escape content and apply a restrictive CSP. Imported bundles and attachments are untrusted data and are never executed or merged automatically.
+- All new Tauri commands are registered in the handler and capability allowlist. Integrity claims are limited to content-match detection; no signatures, trusted timestamps or chain-of-custody claims are made.
+
 ## [0.5.0] - Unreleased
 
 - Added versioned PostgreSQL rules with tags, timestamps, immutable configuration history, suites, verification runs and unverified investigation observation links.

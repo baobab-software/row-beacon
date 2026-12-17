@@ -68,8 +68,18 @@ export const databaseService = {
   databases: (id: string) => invoke<string[]>("list_databases", { id }),
   schemas: (id: string, database: string) =>
     invoke<string[]>("list_schemas", { id, database }),
-  objects: (id: string, database: string, schema: string) =>
-    invoke<DatabaseObject[]>("list_database_objects", { id, database, schema }),
+  objects: (
+    id: string,
+    database: string,
+    schema: string,
+    relationsOnly = false,
+  ) =>
+    invoke<DatabaseObject[]>("list_database_objects", {
+      id,
+      database,
+      schema,
+      relationsOnly,
+    }),
   preview: (
     id: string,
     database: string,

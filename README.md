@@ -14,7 +14,7 @@ Windows · macOS · Linux (target platforms)
 
 </div>
 
-> **Development status:** RowBeacon is in early development. v0.5.0 adds versioned verification, deterministic anomaly observations, and bounded dataset comparison to the PostgreSQL desktop client. Release status and supported installers are listed on GitHub.
+> **Development status:** RowBeacon is in early development. v0.6.0 adds local evidence capture, immutable report revisions, PDF/HTML/JSON exports, and portable checked evidence bundles to the PostgreSQL desktop client. Release status and supported installers are listed on GitHub.
 
 ## What is RowBeacon?
 
@@ -55,6 +55,10 @@ Investigations bring together scoped record search, relationship traversal, data
 
 Define versioned read-only PostgreSQL checks, run suites, review violation keys, inspect deterministic anomaly observations, compare datasets across tables/schemas/connections or local snapshots, and link evidence to investigations without auto-verifying findings. See the [verification guide](docs/verification.md) and [v0.5.0 development notes](docs/v0.5.0-release.md).
 
+## Evidence and reporting
+
+Capture database records, verification outcomes and local attachments into managed local storage with SHA-256 integrity records. Redaction creates immutable derived copies; original evidence is never modified. Link evidence to findings without changing their review status, generate reports from selected findings and evidence, finalize immutable revisions, and export PDF, HTML or JSON. Portable ZIP bundles carry a versioned manifest and per-entry checksums, and imports are extracted into isolated review storage for verification. All processing is local. Integrity checks detect content mismatch only; they do not provide signatures, trusted timestamps, notarization or a formal chain of custody. See the [evidence guide](docs/evidence.md), [report guide](docs/reports.md), [bundle guide](docs/evidence-bundle.md) and [v0.6.0 development notes](docs/v0.6.0-release.md).
+
 ## Our approach to UX
 
 A database client should help developers understand and work with data without getting in their way.
@@ -65,7 +69,7 @@ RowBeacon is designed around three principles:
 - **Responsiveness:** Favor a compact desktop interface, bounded query results, and efficient data browsing.
 - **Control:** Keep users in charge of query execution, credentials, and data transfers.
 
-The planned visual language uses a restrained dark palette, the Signal brand mark, and a consistent desktop workspace.
+The visual language uses a restrained dark palette, the Signal brand mark, and a consistent desktop workspace.
 
 ## Privacy and security
 
@@ -143,8 +147,9 @@ The fixture includes synthetic customers, orders, invoices, payments, transactio
 - [x] Implement schema exploration and paginated table previews
 - [x] Implement SQL execution and query results
 - [ ] Add remaining planned database engines
-- [ ] Build investigation workspaces with record identity, relationship traversal and query provenance
-- [ ] Add explicit evidence capture with reproducible result schemas
+- [x] Build investigation workspaces with record identity, relationship traversal and query provenance
+- [x] Add explicit evidence capture with reproducible result schemas
+- [x] Add immutable reports, local exports and portable verified evidence bundles
 - [ ] Verify and publish signed desktop installers
 
 ## Contributing
