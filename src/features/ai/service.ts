@@ -76,6 +76,7 @@ export interface Usage {
 }
 
 export const tasks = {
+  schema: "Explore schema",
   ask: "Ask Data",
   sql: "Generate SQL",
   explain: "Explain SQL",
@@ -160,6 +161,8 @@ export const ai = {
     return invoke<GenerationResult>("ai_generate", { input, progress });
   },
   cancel: (id: string) => invoke<boolean>("ai_cancel", { id }),
+  checkApproval: (approvalId: string) =>
+    invoke<void>("ai_check_approval", { approvalId }),
   run: (approvalId: string, executionId: string) =>
     invoke<QueryOutput>("ai_run_approved", {
       approvalId,

@@ -1780,6 +1780,12 @@ impl DatabaseConnection for PostgresConnection {
     }
 
     async fn check_investigation_role(&self) -> AppResult<()> {
+        if !self.config.read_only {
+            return Err(AppError::new(
+                ErrorCode::ReadOnlyConnection,
+                "Enable read-only mode on the saved connection, then reconnect.",
+            ));
+        }
         let pool = self.pool_for(None).await?;
         let mut db = pool.acquire().await.map_err(errors::connect)?;
         db.close_on_drop();
@@ -1791,9 +1797,10 @@ impl DatabaseConnection for PostgresConnection {
         .fetch_one(&mut *db)
         .await
         .map_err(errors::query)?;
-        if !self.config.read_only || !allowed {
-            return Err(AppError::validation(
-                "Use a read-only profile with a least-privilege PostgreSQL role.",
+        if !allowed {
+            return Err(AppError::new(
+                ErrorCode::ReadOnlyConnection,
+                "This PostgreSQL login has elevated privileges. Use a login granted SELECT on the required tables or views, then reconnect.",
             ));
         }
         Ok(())

@@ -113,6 +113,7 @@ pub struct Progress {
     pub text: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct Approval {
     pub target: Target,
     pub sql: String,
@@ -532,6 +533,15 @@ impl AiService {
             }))
     }
 
+    pub fn pending_approval(&self, workspace: &str, id: &str) -> AppResult<Approval> {
+        let approvals = self.approvals.lock().map_err(|_| AppError::internal())?;
+        approvals
+            .get(id)
+            .filter(|(owner, expiry, _)| owner == workspace && *expiry > Instant::now())
+            .map(|(_, _, approval)| approval.clone())
+            .ok_or_else(approval_expired)
+    }
+
     pub fn approve(&self, workspace: &str, id: &str) -> AppResult<Approval> {
         let mut approvals = self.approvals.lock().map_err(|_| AppError::internal())?;
         if approvals
@@ -541,9 +551,7 @@ impl AiService {
         {
             return Ok(approval);
         }
-        Err(AppError::validation(
-            "This approval has expired or was already used. Generate a new proposal.",
-        ))
+        Err(approval_expired())
     }
 
     pub async fn usage(&self, pool: &SqlitePool, workspace: &str) -> AppResult<UsageReport> {
@@ -592,6 +600,10 @@ fn read_config(row: &SqliteRow) -> AppResult<StoredConfig> {
         },
         credential_ref,
     })
+}
+
+fn approval_expired() -> AppError {
+    AppError::validation("This approval has expired or was already used. Generate a new proposal.")
 }
 
 fn timeout() -> AppError {

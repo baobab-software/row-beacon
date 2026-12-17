@@ -877,10 +877,7 @@ export default function VerificationPage({
             <fieldset className="grid max-h-64 gap-1 overflow-auto">
               <legend>Rules</legend>
               {rules.map((rule) => (
-                <label
-                  key={rule.id}
-                  className="flex items-center gap-2 text-xs"
-                >
+                <label key={rule.id} className="workspace-choice">
                   <input
                     type="checkbox"
                     name="rules"

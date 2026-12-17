@@ -194,6 +194,7 @@ pub struct Model {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Task {
+    Schema,
     Ask,
     Sql,
     Explain,
@@ -208,6 +209,9 @@ pub enum Task {
 impl Task {
     pub fn instruction(self) -> &'static str {
         match self {
+            Self::Schema => {
+                "Explain the supplied PostgreSQL schema, tables, columns, or foreign keys. Ask for schema metadata if it is missing. Do not guess relationships or produce SQL."
+            }
             Self::Ask | Self::Sql => {
                 "Generate one PostgreSQL SELECT answering the question. Ask for clarification if the question or supplied schema is insufficient."
             }

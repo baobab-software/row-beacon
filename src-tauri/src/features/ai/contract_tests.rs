@@ -509,8 +509,19 @@ async fn approved_proposals_return_expected_synthetic_postgres_results() {
         .connect(&config, &parsed.password.unwrap_or_default())
         .await
         .unwrap();
-    assert!(admin.check_investigation_role().await.is_err());
+    let elevated = admin.check_investigation_role().await.unwrap_err();
+    assert_eq!(elevated.code, ErrorCode::ReadOnlyConnection);
+    assert!(elevated.message.contains("elevated privileges"));
     config.username = "rowbeacon_readonly".into();
+    config.read_only = false;
+    let writable = PostgresAdapter
+        .connect(&config, "rowbeacon_readonly")
+        .await
+        .unwrap();
+    let profile_error = writable.check_investigation_role().await.unwrap_err();
+    assert_eq!(profile_error.code, ErrorCode::ReadOnlyConnection);
+    assert!(profile_error.message.contains("Enable read-only mode"));
+    config.read_only = true;
     let readonly = PostgresAdapter
         .connect(&config, "rowbeacon_readonly")
         .await
@@ -721,9 +732,15 @@ async fn consent_cancellation_approvals_and_usage_are_scoped() {
         .unwrap();
 
     let approval = result.approval_id.unwrap();
+    assert!(ai.pending_approval("another-workspace", &approval).is_err());
     assert!(ai.approve("another-workspace", &approval).is_err());
+    assert_eq!(
+        ai.pending_approval(&workspace, &approval).unwrap().sql,
+        COUNT
+    );
     let approved = ai.approve(&workspace, &approval).unwrap();
     assert_eq!(approved.sql, COUNT);
+    assert!(ai.pending_approval(&workspace, &approval).is_err());
     assert!(ai.approve(&workspace, &approval).is_err());
 
     let request_id = uuid::Uuid::new_v4().to_string();

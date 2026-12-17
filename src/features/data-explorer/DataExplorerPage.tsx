@@ -245,10 +245,7 @@ function Preview({
               </summary>
               <div className="absolute top-full right-0 z-20 mt-1 grid max-h-50 w-48 gap-2 overflow-auto rounded-lg border border-workspace-border bg-workspace-elevated p-2.5">
                 {columns.map(({ name }, index) => (
-                  <label
-                    key={index}
-                    className="flex items-center gap-2 text-xs"
-                  >
+                  <label key={index} className="workspace-choice">
                     <input
                       type="checkbox"
                       checked={!hidden.includes(index)}
@@ -259,7 +256,6 @@ function Preview({
                             : [...hidden, index],
                         )
                       }
-                      className="accent-workspace-emerald"
                     />
                     <span className="truncate" title={name}>
                       {name}
@@ -302,11 +298,10 @@ function Preview({
                     <option key={name}>{name}</option>
                   ))}
                 </WorkspaceSelect>
-                <label className="flex items-center gap-2 text-xs">
+                <label className="workspace-choice">
                   <input
                     type="checkbox"
                     checked={sort.descending}
-                    className="accent-workspace-emerald"
                     onChange={(event) => {
                       setSort({ ...sort, descending: event.target.checked });
                       setOffsets([0]);

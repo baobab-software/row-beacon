@@ -146,6 +146,37 @@ pub async fn ai_cancel(state: State<'_, AppState>, id: String) -> AppResult<bool
 }
 
 #[tauri::command]
+pub async fn ai_check_approval(state: State<'_, AppState>, approval_id: String) -> AppResult<()> {
+    let services = state.services()?;
+    let workspace = services.active_workspace_id().await?;
+    let approval = services.ai.pending_approval(&workspace, &approval_id)?;
+    if let Some(case) = &approval.investigation_id {
+        let (_, id) = super::investigations::connection(&services, &workspace, case).await?;
+        if id != approval.target.connection_id {
+            return Err(AppError::validation(
+                "Select the associated investigation connection.",
+            ));
+        }
+        return Ok(());
+    }
+    let profile = services
+        .connections
+        .profile(&workspace, &approval.target.connection_id)
+        .await?;
+    if !profile.config.read_only {
+        return Err(AppError::new(
+            crate::core::errors::ErrorCode::ReadOnlyConnection,
+            "Enable read-only mode on the saved connection, then reconnect.",
+        ));
+    }
+    let connection = services
+        .connections
+        .live_connection(&workspace, &approval.target.connection_id)
+        .await?;
+    connection.check_investigation_role().await
+}
+
+#[tauri::command]
 pub async fn ai_run_approved(
     state: State<'_, AppState>,
     jobs: State<'_, RunningQueries>,
@@ -160,7 +191,7 @@ pub async fn ai_run_approved(
     }
     let services = state.services()?;
     let workspace = services.active_workspace_id().await?;
-    let approval = services.ai.approve(&workspace, &approval_id)?;
+    let approval = services.ai.pending_approval(&workspace, &approval_id)?;
     let id = approval.target.connection_id.clone();
     let investigation_id = approval.investigation_id.clone();
     let query = approved_query(approval, execution_id)?;
@@ -175,7 +206,7 @@ pub async fn ai_run_approved(
             confirmed: true,
             query,
         },
-        true,
+        Some(&approval_id),
     )
     .await
 }
@@ -206,6 +237,7 @@ mod tests {
             "ai_discover_models",
             "ai_generate",
             "ai_cancel",
+            "ai_check_approval",
             "ai_run_approved",
             "ai_usage",
         ] {

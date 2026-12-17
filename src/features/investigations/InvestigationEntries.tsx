@@ -329,7 +329,7 @@ export function InvestigationEntries({
                 <fieldset className="grid max-h-40 gap-1 overflow-auto text-xs">
                   <legend>Supporting references</legend>
                   {references.map((item) => (
-                    <label key={item.id} className="flex gap-2">
+                    <label key={item.id} className="workspace-choice">
                       <input
                         type="checkbox"
                         name="references"

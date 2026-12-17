@@ -10,6 +10,7 @@ commands.allow = [
     "ai_discover_models",
     "ai_generate",
     "ai_cancel",
+    "ai_check_approval",
     "ai_run_approved",
     "ai_usage",
     "get_application_status",

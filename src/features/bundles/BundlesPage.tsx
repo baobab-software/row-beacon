@@ -445,7 +445,7 @@ export default function BundlesPage() {
                 <fieldset className="grid max-h-36 gap-1 overflow-auto rounded-lg border border-workspace-border p-2">
                   <legend>Findings to include</legend>
                   {findings.map((entry) => (
-                    <label key={entry.id} className="flex gap-2">
+                    <label key={entry.id} className="workspace-choice">
                       <input
                         type="checkbox"
                         checked={selectedFindings.includes(entry.id)}
@@ -466,7 +466,7 @@ export default function BundlesPage() {
                 <fieldset className="grid max-h-36 gap-1 overflow-auto rounded-lg border border-workspace-border p-2">
                   <legend>Evidence to include</legend>
                   {evidenceRows.map((item) => (
-                    <label key={item.id} className="flex gap-2">
+                    <label key={item.id} className="workspace-choice">
                       <input
                         type="checkbox"
                         checked={selectedEvidence.includes(item.id)}
@@ -486,7 +486,7 @@ export default function BundlesPage() {
                     </p>
                   )}
                   {linkedReports.map((item) => (
-                    <label key={item.id} className="flex gap-2">
+                    <label key={item.id} className="workspace-choice">
                       <input
                         type="checkbox"
                         checked={selectedReports.includes(item.id)}
@@ -494,7 +494,7 @@ export default function BundlesPage() {
                           toggle(selectedReports, setSelectedReports, item.id)
                         }
                       />
-                      {item.reference} · {item.title} ·{" "}
+                      {item.reference} · {item.title} ·
                       {reportStatusLabel(item.status)} r{item.currentRevision}
                     </label>
                   ))}

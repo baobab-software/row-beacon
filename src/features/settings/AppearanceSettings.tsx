@@ -1,4 +1,3 @@
-import { Check, Circle, Rows2 } from "lucide-react";
 import { controlFocus } from "../../components/ui/WorkspaceButtons";
 import { WorkspaceSelect } from "../../components/ui/WorkspaceControls";
 import type { WorkspaceThemePreference } from "../workspace/useWorkspaceTheme";
@@ -72,23 +71,21 @@ export function AppearanceSettings({
         title="Theme"
         description="Choose your preferred theme or follow your system setting."
       >
-        <fieldset className="grid grid-cols-3 gap-2 py-3 sm:gap-3 @min-[64rem]:mx-6">
+        <fieldset className="grid gap-2 py-3 @min-[32rem]:grid-cols-3 @min-[32rem]:gap-3 @min-[64rem]:mx-6">
           <legend className="sr-only">Color theme</legend>
           {themes.map(({ value, label }) => (
-            <label
-              key={value}
-              className={`cursor-pointer rounded-xl border px-2 py-3 text-center has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-workspace-emerald ${theme === value ? "border-workspace-accent bg-workspace-emerald/8 ring-1 ring-workspace-accent" : "border-workspace-border bg-workspace-panel hover:bg-workspace-elevated"}`}
-            >
+            <label key={value} className="workspace-choice">
               <input
-                className="sr-only"
                 type="radio"
                 name="workspace-color-theme"
                 value={value}
                 checked={theme === value}
                 onChange={() => onThemeChange(value)}
               />
-              <ThemePreview mode={value} />
-              <span className="mt-2 block text-xs font-semibold">{label}</span>
+              <span className="grid gap-1.5">
+                <span className="font-semibold">{label}</span>
+                <ThemePreview mode={value} />
+              </span>
             </label>
           ))}
         </fieldset>
@@ -101,37 +98,15 @@ export function AppearanceSettings({
         <fieldset className="grid gap-2.5 py-2 @min-[32rem]:grid-cols-3">
           <legend className="sr-only">Interface density</legend>
           {["Comfortable", "Compact", "Spacious"].map((value) => (
-            <label
-              key={value}
-              className={`flex min-h-9 cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-xs font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-workspace-emerald ${density === value ? "border-workspace-accent bg-workspace-emerald/8" : "border-workspace-border bg-workspace-panel hover:bg-workspace-elevated"}`}
-            >
+            <label key={value} className="workspace-choice">
               <input
-                className="sr-only"
                 type="radio"
                 name="workspace-density"
                 value={value}
                 checked={density === value}
                 onChange={() => preferences.set("density", value)}
               />
-              <Rows2
-                size={14}
-                aria-hidden="true"
-                className="text-workspace-secondary"
-              />
-              <span className="flex-1 truncate">{value}</span>
-              {density === value ? (
-                <Check
-                  size={14}
-                  className="text-workspace-emerald"
-                  aria-hidden="true"
-                />
-              ) : (
-                <Circle
-                  size={13}
-                  className="text-workspace-muted"
-                  aria-hidden="true"
-                />
-              )}
+              <span className="font-semibold">{value}</span>
             </label>
           ))}
         </fieldset>

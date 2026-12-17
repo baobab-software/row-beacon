@@ -325,7 +325,7 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
             <Field label="Primary or unique key">
               <input required name="key" className={fieldControl} />
             </Field>
-            <label className="flex items-center gap-2">
+            <label className="workspace-choice">
               <input type="checkbox" name="filterByKey" />
               Capture only the specified record key
             </label>
@@ -344,9 +344,9 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
                 className={fieldControl}
               />
             </Field>
-            <label className="flex gap-2 text-xs">
-              <input type="checkbox" name="confirmed" required /> Store these
-              selected values and their record keys on this device.
+            <label className="workspace-choice">
+              <input type="checkbox" name="confirmed" required />
+              Store these selected values and their record keys on this device.
             </label>
             <button
               type="submit"

@@ -779,7 +779,7 @@ export default function ReportsPage() {
                     </p>
                   )}
                   {findings.map((entry) => (
-                    <label key={entry.id} className="flex gap-2">
+                    <label key={entry.id} className="workspace-choice">
                       <input
                         type="checkbox"
                         checked={selectedFindings.includes(entry.id)}
@@ -805,7 +805,7 @@ export default function ReportsPage() {
                     </p>
                   )}
                   {evidenceRows.map((item) => (
-                    <label key={item.id} className="flex gap-2">
+                    <label key={item.id} className="workspace-choice">
                       <input
                         type="checkbox"
                         checked={selectedEvidence.includes(item.id)}

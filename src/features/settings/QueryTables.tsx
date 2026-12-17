@@ -511,7 +511,6 @@ export function QueryLibrary({
     .filter(({ id }) => selection.includes(id))
     .map(({ id }) => id);
   const allSelected = rows.length > 0 && selected.length === rows.length;
-  const checkboxClass = `cursor-pointer accent-workspace-emerald disabled:opacity-45 ${controlFocus}`;
 
   return (
     <SettingsCard
@@ -550,7 +549,6 @@ export function QueryLibrary({
             onChange={() =>
               setSelection(allSelected ? [] : rows.map(({ id }) => id))
             }
-            className={checkboxClass}
           />,
           <span className="sr-only">Favorite</span>,
           "Name",
@@ -578,7 +576,6 @@ export function QueryLibrary({
                         : selection.filter((id) => id !== draft.id),
                     )
                   }
-                  className={checkboxClass}
                 />
               </td>
               <td className={tableCell}>

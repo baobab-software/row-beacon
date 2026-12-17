@@ -42,6 +42,7 @@ pub fn run() {
             commands::ai::ai_discover_models,
             commands::ai::ai_generate,
             commands::ai::ai_cancel,
+            commands::ai::ai_check_approval,
             commands::ai::ai_run_approved,
             commands::ai::ai_usage,
             commands::startup::initialize_application,

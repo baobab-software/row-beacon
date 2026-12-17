@@ -1,8 +1,5 @@
 import { useEffect, useState } from "react";
-import {
-  controlFocus,
-  secondaryButton,
-} from "../../components/ui/WorkspaceButtons";
+import { secondaryButton } from "../../components/ui/WorkspaceButtons";
 import {
   Feedback,
   Field,
@@ -267,56 +264,51 @@ function ProviderForm({
           />
         </Field>
         <div className="flex flex-wrap gap-3 sm:col-span-2">
-          <label className="flex items-center gap-2 text-xs text-workspace-secondary">
+          <label className="workspace-choice">
             <input
               type="checkbox"
-              className={`cursor-pointer accent-workspace-emerald disabled:opacity-45 ${controlFocus}`}
               checked={preferences.enabled}
               onChange={(event) => {
                 update("enabled", event.target.checked);
                 if (!event.target.checked) setDefault(false);
               }}
-            />{" "}
+            />
             Enabled
           </label>
-          <label className="flex items-center gap-2 text-xs text-workspace-secondary">
+          <label className="workspace-choice">
             <input
               type="checkbox"
-              className={`cursor-pointer accent-workspace-emerald disabled:opacity-45 ${controlFocus}`}
               checked={isDefault}
               disabled={!preferences.enabled}
               onChange={(event) => setDefault(event.target.checked)}
-            />{" "}
+            />
             Default provider
           </label>
-          <label className="flex items-center gap-2 text-xs text-workspace-secondary">
+          <label className="workspace-choice">
             <input
               type="checkbox"
-              className={`cursor-pointer accent-workspace-emerald disabled:opacity-45 ${controlFocus}`}
               checked={preferences.stream}
               onChange={(event) => update("stream", event.target.checked)}
-            />{" "}
+            />
             Stream responses
           </label>
           {configuration?.hasKey && (
-            <label className="flex items-center gap-2 text-xs text-workspace-secondary">
+            <label className="workspace-choice">
               <input
                 type="checkbox"
-                className={`cursor-pointer accent-workspace-emerald disabled:opacity-45 ${controlFocus}`}
                 checked={clearKey}
                 onChange={(event) => {
                   setClearKey(event.target.checked);
                   setKey("");
                 }}
-              />{" "}
+              />
               Remove saved key
             </label>
           )}
         </div>
-        <label className="flex items-center gap-2 text-xs text-workspace-secondary sm:col-span-2">
+        <label className="workspace-choice sm:col-span-2">
           <input
             type="checkbox"
-            className={`cursor-pointer accent-workspace-emerald disabled:opacity-45 ${controlFocus}`}
             checked={Boolean(preferences.pricing)}
             onChange={(event) =>
               update(
@@ -330,7 +322,7 @@ function ProviderForm({
                   : null,
               )
             }
-          />{" "}
+          />
           Estimate costs using model pricing I enter
         </label>
         {preferences.pricing && (

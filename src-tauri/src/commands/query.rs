@@ -269,7 +269,7 @@ pub async fn run_query(
 ) -> AppResult<QueryResult> {
     let services = state.services()?;
     let workspace = services.active_workspace_id().await?;
-    run_in_workspace(&services, &jobs, workspace, input, false).await
+    run_in_workspace(&services, &jobs, workspace, input, None).await
 }
 
 pub(super) async fn run_in_workspace(
@@ -277,7 +277,7 @@ pub(super) async fn run_in_workspace(
     jobs: &RunningQueries,
     workspace: String,
     input: RunInput,
-    approved_ai: bool,
+    ai_approval: Option<&str>,
 ) -> AppResult<QueryResult> {
     input.query.validate()?;
     if input.investigation_id.is_none()
@@ -306,7 +306,7 @@ pub(super) async fn run_in_workspace(
             .live_connection(&workspace, &input.id)
             .await?
     };
-    if approved_ai && investigation.is_none() {
+    if ai_approval.is_some() && investigation.is_none() {
         connection.check_investigation_role().await?;
     }
     jobs.attach_connection(&id, Arc::clone(&connection))?;
@@ -326,7 +326,8 @@ pub(super) async fn run_in_workspace(
             ErrorCode::QueryCancelled,
             "The query was cancelled.",
         ))
-    } else if approved_ai {
+    } else if let Some(approval_id) = ai_approval {
+        services.ai.approve(&workspace, approval_id)?;
         let mut query = input.query;
         query.schema = Some("pg_catalog".into());
         connection.execute_investigation(query).await

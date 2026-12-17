@@ -120,7 +120,7 @@ export function ResultTable({
             ? `${selected.length} selected`
             : `${result.rows.length} rows`}
         </span>
-        <label className="flex items-center gap-1">
+        <label className="workspace-choice">
           <input
             type="checkbox"
             checked={allColumns}
