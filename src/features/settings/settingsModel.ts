@@ -8,6 +8,7 @@ import {
   Palette,
   Settings2,
   ShieldCheck,
+  Sparkles,
   Table2,
 } from "lucide-react";
 
@@ -61,6 +62,12 @@ export const settingsSections = [
     label: "Import / Export",
     icon: ArrowDownUp,
     description: "Import and export your RowBeacon data.",
+  },
+  {
+    id: "ai-providers",
+    label: "AI Providers",
+    icon: Sparkles,
+    description: "Configure model access and review workspace AI usage.",
   },
   {
     id: "privacy-security",
@@ -142,6 +149,7 @@ const rowLimits = ["1,000", "10,000", "50,000", "100,000"];
 const nullValues = ["NULL", "null", "Empty cell"];
 
 export const sectionGroups = {
+  "ai-providers": [],
   general: [
     {
       title: "Application",

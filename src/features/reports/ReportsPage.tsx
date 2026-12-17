@@ -7,6 +7,7 @@ import {
   WorkspaceDialog,
   WorkspaceSelect,
 } from "../../components/ui/WorkspaceControls";
+import { AskData } from "../ai/AskDataPage";
 import { operationMessage } from "../database/service";
 import { evidence, type EvidenceItem } from "../evidence/service";
 import {
@@ -35,6 +36,7 @@ function ReportDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [assist, setAssist] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [exporting, setExporting] = useState<ReportExportFormat>();
 
@@ -136,6 +138,14 @@ function ReportDetail({ id, onBack }: { id: string; onBack: () => void }) {
               <button
                 type="button"
                 className={secondaryButton}
+                aria-expanded={assist}
+                onClick={() => setAssist(!assist)}
+              >
+                Draft with AI
+              </button>
+              <button
+                type="button"
+                className={secondaryButton}
                 disabled={busy}
                 onClick={() =>
                   void action(async () => {
@@ -225,6 +235,28 @@ function ReportDetail({ id, onBack }: { id: string; onBack: () => void }) {
           )}
         </div>
       </header>
+      {editable && assist && (
+        <section
+          aria-label="AI report drafting"
+          className="rounded-xl border border-workspace-border p-4"
+        >
+          <AskData
+            initialTask="report"
+            reportId={report.id}
+            initialQuestion="Draft a summary of the available evidence and verification outcomes."
+            onDraft={(body) => {
+              const section = {
+                key: `ai-${crypto.randomUUID()}`,
+                title: "AI drafting notes",
+                body,
+              };
+              setSections((current) => [...current, section]);
+              setAssist(false);
+              setNotice("AI drafting notes added. Review and save the draft.");
+            }}
+          />
+        </section>
+      )}
       {error && <Feedback message={error} error />}
       {notice && <Feedback message={notice} />}
       <Feedback message="Evidence hashes establish content match to a recorded digest only; they do not prove authorship, trusted time, or a formal chain of custody. Finding status reflects explicit user review." />

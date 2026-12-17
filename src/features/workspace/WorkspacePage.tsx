@@ -38,6 +38,7 @@ const VerificationPage = lazy(() => import("../verification/VerificationPage"));
 const InvestigationsPage = lazy(
   () => import("../investigations/InvestigationsPage"),
 );
+const AskDataPage = lazy(() => import("../ai/AskDataPage"));
 const EvidencePage = lazy(() => import("../evidence/EvidencePage"));
 const ReportsPage = lazy(() => import("../reports/ReportsPage"));
 const BundlesPage = lazy(() => import("../bundles/BundlesPage"));
@@ -258,6 +259,9 @@ export function WorkspacePage({
         >
           {route.path === "/" && <OverviewPage workspace={workspace} />}
           {route.path === "/connections" && <ConnectionsPage />}
+          {route.path === "/ask-data" && (
+            <AskDataPage key={data.workspace.id} />
+          )}
           {editorMounted && (
             <div hidden={!showEditor}>
               <SqlEditorPage visible={showEditor} openQuery={requestedQuery} />

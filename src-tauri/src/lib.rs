@@ -36,6 +36,14 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::ai::ai_configurations,
+            commands::ai::ai_save_configuration,
+            commands::ai::ai_remove_configuration,
+            commands::ai::ai_discover_models,
+            commands::ai::ai_generate,
+            commands::ai::ai_cancel,
+            commands::ai::ai_run_approved,
+            commands::ai::ai_usage,
             commands::startup::initialize_application,
             commands::preferences::application_preferences,
             commands::startup::get_application_status,

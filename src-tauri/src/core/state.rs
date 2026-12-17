@@ -48,6 +48,7 @@ pub struct StartupStage {
 }
 
 pub struct Services {
+    pub ai: crate::features::ai::service::AiService,
     pub storage: Arc<Storage>,
     pub workspaces: Arc<WorkspaceService>,
     pub settings: Arc<SettingsService>,
@@ -178,6 +179,7 @@ impl AppState {
 
         emit(app, "ready", "Application ready", "complete");
         Ok(Services {
+            ai: crate::features::ai::service::AiService::new(credentials)?,
             storage,
             workspaces,
             settings,

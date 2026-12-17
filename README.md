@@ -14,7 +14,7 @@ Windows · macOS · Linux (target platforms)
 
 </div>
 
-> **Development status:** RowBeacon is in early development. v0.6.0 adds local evidence capture, immutable report revisions, PDF/HTML/JSON exports, and portable checked evidence bundles to the PostgreSQL desktop client. Release status and supported installers are listed on GitHub.
+> **Development status:** RowBeacon is in early development. v0.7.0 adds optional AI assistance to the PostgreSQL desktop client. Release status and supported installers are listed on GitHub.
 
 ## What is RowBeacon?
 
@@ -58,6 +58,10 @@ Define versioned read-only PostgreSQL checks, run suites, review violation keys,
 ## Evidence and reporting
 
 Capture database records, verification outcomes and local attachments into managed local storage with SHA-256 integrity records. Redaction creates immutable derived copies; original evidence is never modified. Link evidence to findings without changing their review status, generate reports from selected findings and evidence, finalize immutable revisions, and export PDF, HTML or JSON. Portable ZIP bundles carry a versioned manifest and per-entry checksums, and imports are extracted into isolated review storage for verification. All processing is local. Integrity checks detect content mismatch only; they do not provide signatures, trusted timestamps, notarization or a formal chain of custody. See the [evidence guide](docs/evidence.md), [report guide](docs/reports.md), [bundle guide](docs/evidence-bundle.md) and [v0.6.0 development notes](docs/v0.6.0-release.md).
+
+## Ask Data
+
+Use Groq, Ollama, OpenAI, Anthropic Claude, Google Gemini or a custom OpenAI-compatible endpoint for query suggestions and explanations, investigation help, verification suggestions, and evidence-based report drafts. Review what the selected provider receives, then approve the proposed read-only SQL before execution. See the [AI provider guide](docs/v0.7.0-release.md).
 
 ## Our approach to UX
 

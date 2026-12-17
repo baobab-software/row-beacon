@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod anomalies;
 pub mod bundle;
 pub mod connections;

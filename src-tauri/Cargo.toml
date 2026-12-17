@@ -1,6 +1,6 @@
 [package]
 name = "row-beacon"
-version = "0.6.0"
+version = "0.7.0"
 description = "A multi-database desktop client by Baobab Software for exploring schemas, browsing tables, and reviewing SQL before it runs."
 authors = ["Baobab Software"]
 edition = "2024"
@@ -28,6 +28,7 @@ sqlparser = "0.64"
 base64 = "0.22"
 tokio = { version = "1", features = ["net", "time", "sync", "macros", "rt-multi-thread"] }
 futures-util = "0.3"
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "json"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"

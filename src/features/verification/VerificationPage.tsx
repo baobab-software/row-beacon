@@ -1,3 +1,4 @@
+import { askHref } from "../ai/service";
 import { useEffect, useRef, useState } from "react";
 import { secondaryButton } from "../../components/ui/WorkspaceButtons";
 import {
@@ -236,13 +237,18 @@ export default function VerificationPage({
             Check PostgreSQL data against defined expectations.
           </p>
         </div>
-        <button
-          type="button"
-          className={primaryButton}
-          onClick={() => setEditor("new")}
-        >
-          New rule
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <a href={askHref("verification")} className={secondaryButton}>
+            Suggest a rule
+          </a>
+          <button
+            type="button"
+            className={primaryButton}
+            onClick={() => setEditor("new")}
+          >
+            New rule
+          </button>
+        </div>
       </header>
       <nav aria-label="Verification sections" className="flex flex-wrap gap-2">
         {[

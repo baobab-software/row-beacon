@@ -11,6 +11,7 @@ import {
   House,
   Package,
   Settings,
+  Sparkles,
   ShieldCheck,
   Table2,
 } from "lucide-react";
@@ -24,6 +25,7 @@ export const workspaceRoutes = [
     icon: Database,
     group: "Workspace",
   },
+  { path: "/ask-data", label: "Ask Data", icon: Sparkles, group: "Workspace" },
   {
     path: "/sql-editor",
     label: "SQL Editor",
@@ -101,7 +103,7 @@ function subscribe(onChange: () => void) {
 }
 
 function getRoute(): WorkspaceRoute {
-  const hash = window.location.hash.slice(1);
+  const hash = window.location.hash.slice(1).split("?")[0];
   const path = hash.startsWith("/settings/")
     ? "/settings"
     : hash.startsWith("/investigations/")
