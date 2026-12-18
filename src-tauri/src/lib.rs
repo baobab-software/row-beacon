@@ -19,14 +19,46 @@ pub fn run() {
         )
         .init();
 
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+
+    let app = builder
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .manage(AppState::new())
         .manage(RunningQueries::default())
         .manage(commands::export::Exports::default())
         .setup(|app| {
+            #[cfg(desktop)]
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                #[cfg(any(windows, target_os = "linux"))]
+                app.deep_link().register_all()?;
+                let handle = app.handle().clone();
+                app.deep_link().on_open_url(move |event| {
+                    let return_url = event.urls().iter().any(|url| {
+                        url.scheme() == "rowbeacon"
+                            && url.host_str().is_none_or(|host| host == "auth")
+                            && url.path() == "/complete"
+                    });
+                    if return_url {
+                        if let Some(window) = handle.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                });
+            }
             #[cfg(desktop)]
             if commands::automation::setup_tray(app).is_err() {
                 tracing::warn!("system tray is unavailable");
@@ -47,7 +79,17 @@ pub fn run() {
             });
             Ok(())
         })
+        .manage(commands::collaboration::DesktopHub::default())
         .invoke_handler(tauri::generate_handler![
+            commands::collaboration::collaboration_status,
+            commands::collaboration::collaboration_health,
+            commands::collaboration::collaboration_browser,
+            commands::collaboration::collaboration_guest,
+            commands::collaboration::collaboration_start,
+            commands::collaboration::collaboration_poll,
+            commands::collaboration::collaboration_cancel,
+            commands::collaboration::collaboration_disconnect,
+            commands::collaboration::collaboration_workspace,
             commands::automation::automation_playbooks,
             commands::automation::automation_versions,
             commands::automation::automation_save,

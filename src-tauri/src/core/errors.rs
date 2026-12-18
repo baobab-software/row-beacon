@@ -14,6 +14,7 @@ pub enum ErrorCode {
     InvalidConnectionConfiguration,
     InvalidConnectionUrl,
     AuthenticationFailed,
+    AuthenticationTimeout,
     DatabaseNotFound,
     HostResolutionFailed,
     ConnectionRefused,
@@ -68,6 +69,7 @@ impl ErrorCode {
             ErrorCode::InvalidConnectionConfiguration => "INVALID_CONNECTION_CONFIGURATION",
             ErrorCode::InvalidConnectionUrl => "INVALID_CONNECTION_URL",
             ErrorCode::AuthenticationFailed => "AUTHENTICATION_FAILED",
+            ErrorCode::AuthenticationTimeout => "AUTHENTICATION_TIMEOUT",
             ErrorCode::DatabaseNotFound => "DATABASE_NOT_FOUND",
             ErrorCode::HostResolutionFailed => "HOST_RESOLUTION_FAILED",
             ErrorCode::ConnectionRefused => "CONNECTION_REFUSED",
@@ -108,6 +110,7 @@ impl AppError {
             retryable: matches!(
                 code,
                 ErrorCode::AuthenticationFailed
+                    | ErrorCode::AuthenticationTimeout
                     | ErrorCode::DatabaseNotFound
                     | ErrorCode::HostResolutionFailed
                     | ErrorCode::ConnectionRefused

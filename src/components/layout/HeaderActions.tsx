@@ -3,7 +3,14 @@ import {
   type Notification,
   time,
 } from "../../features/automation/service";
-import { Bell, CircleHelp, Moon, Sun, type LucideIcon } from "lucide-react";
+import {
+  Bell,
+  CircleHelp,
+  Moon,
+  Sun,
+  UserRound,
+  type LucideIcon,
+} from "lucide-react";
 import { useEffect, useState, type MouseEvent } from "react";
 import { settingsHref } from "../../features/settings/settingsModel";
 import { workspaceHref } from "../../features/workspace/navigation";
@@ -53,12 +60,14 @@ export function HeaderActions({
   theme,
   onToggleTheme,
   notice,
+  profile,
 }: {
   theme: WorkspaceTheme;
   onToggleTheme: () => void;
   notice?: string;
+  profile?: string;
 }) {
-  const [panel, setPanel] = useState<"notifications" | "help">();
+  const [panel, setPanel] = useState<"notifications" | "help" | "profile">();
   const [readNotice, setReadNotice] = useState<string>();
   const [notifications, setNotifications] = useState<Notification[]>([]);
   useEffect(() => {
@@ -114,7 +123,29 @@ export function HeaderActions({
         dialog
         action={() => setPanel("help")}
       />
+      {profile && (
+        <UtilityButton
+          icon={UserRound}
+          label={`Profile · ${profile}`}
+          dialog
+          action={() => setPanel("profile")}
+        />
+      )}
       <NewConnectionButton toolbar />
+      {panel === "profile" && (
+        <WorkspaceDialog title="Hub profile" close={() => setPanel(undefined)}>
+          <div className="grid gap-3 p-4">
+            <p className="font-semibold">{profile}</p>
+            <a
+              className={secondaryButton}
+              href={workspaceHref("/collaboration")}
+              onClick={followHelpLink}
+            >
+              Manage account and workspaces
+            </a>
+          </div>
+        </WorkspaceDialog>
+      )}
       {panel === "notifications" && (
         <WorkspaceDialog
           title="Notifications"

@@ -1,6 +1,6 @@
 [package]
 name = "row-beacon"
-version = "0.8.0"
+version = "0.9.0"
 description = "A multi-database desktop client by Baobab Software for exploring schemas, browsing tables, and reviewing SQL before it runs."
 authors = ["Baobab Software"]
 edition = "2024"
@@ -49,6 +49,8 @@ num-bigint = "0.4"
 hex = "0.4"
 zip = { version = "4.6", default-features = false, features = ["deflate"] }
 printpdf = { version = "0.13", default-features = false }
+tauri-plugin-deep-link = "2.6.3"
+tauri-plugin-single-instance = { version = "2.5.5", features = ["deep-link"] }
 
 [features]
 # Enables the in-memory credential provider for integration tests only.

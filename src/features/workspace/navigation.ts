@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Table2,
   Workflow,
+  Users,
 } from "lucide-react";
 import { useSyncExternalStore } from "react";
 
@@ -43,6 +44,12 @@ export const workspaceRoutes = [
     path: "/investigations",
     label: "Investigations",
     icon: ClipboardList,
+    group: "Workspace",
+  },
+  {
+    path: "/collaboration",
+    label: "Collaboration",
+    icon: Users,
     group: "Workspace",
   },
   {

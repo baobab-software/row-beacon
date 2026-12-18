@@ -103,8 +103,10 @@ Follow the [GitHub releases page](https://github.com/baobab-software/row-beacon/
 git clone https://github.com/baobab-software/row-beacon.git
 cd row-beacon
 npm install
-npm run tauri dev
+npm run dev:desktop
 ```
+
+For local GitHub sign-in, copy `.env.example` to `.env.local` in the desktop checkout and start the local Hub. See the [collaboration setup](docs/collaboration.md).
 
 ### Build
 
@@ -190,3 +192,7 @@ RowBeacon is free and open-source software licensed under the GNU General Public
 Built by [Baobab Software](https://github.com/baobab-software).
 
 RowBeacon is built on the Tauri, Rust, React, TypeScript, and Vite ecosystems.
+
+## Optional collaboration
+
+RowBeacon Desktop builds independently and personal workspaces require no Hub account. Collaboration connects to your organization’s separate `row-beacon-hub` deployment. Better Auth and GitHub OAuth run only in the Hub; the desktop talks to it through Rust Tauri commands and stores the resulting session credential in the OS keyring. For local development, set `ROWBEACON_HUB_URL=http://localhost:3000` in `.env.local` to match the Hub’s `BETTER_AUTH_URL` and GitHub callback `http://localhost:3000/api/auth/callback/github`. See the [Hub client guide](docs/collaboration.md) for sign-in, troubleshooting and credential boundaries.
