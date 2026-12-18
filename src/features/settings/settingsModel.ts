@@ -10,16 +10,24 @@ import {
   ShieldCheck,
   Sparkles,
   Table2,
+  UserRound,
 } from "lucide-react";
+
+const generalSection = {
+  id: "general",
+  label: "General",
+  icon: Settings2,
+  description: "Configure core application behavior and workspace preferences.",
+} as const;
 
 export const settingsSections = [
   {
-    id: "general",
-    label: "General",
-    icon: Settings2,
-    description:
-      "Configure core application behavior and workspace preferences.",
+    id: "account",
+    label: "Account",
+    icon: UserRound,
+    description: "Manage your sign-in and view your profile.",
   },
+  generalSection,
   {
     id: "appearance",
     label: "Appearance",
@@ -90,7 +98,7 @@ export function settingsHref(id: SettingsSection["id"]) {
 export function getSettingsSection(hash: string) {
   const id = hash.slice("#/settings/".length);
   return (
-    settingsSections.find((section) => section.id === id) ?? settingsSections[0]
+    settingsSections.find((section) => section.id === id) ?? generalSection
   );
 }
 
@@ -149,6 +157,7 @@ const rowLimits = ["1,000", "10,000", "50,000", "100,000"];
 const nullValues = ["NULL", "null", "Empty cell"];
 
 export const sectionGroups = {
+  account: [],
   "ai-providers": [],
   general: [
     {

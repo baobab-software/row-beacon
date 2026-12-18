@@ -1,7 +1,7 @@
 {
   "name": "row-beacon",
   "private": true,
-  "version": "0.8.0",
+  "version": "0.9.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,7 @@
     "test": "vitest run",
     "preview": "vite preview",
     "tauri": "tauri",
-    "dev:desktop": "npm run tauri dev",
+    "dev:desktop": "node --import ./scripts/load-local-env.mjs ./node_modules/@tauri-apps/cli/tauri.js dev",
     "dev:mobile": "npm run tauri android dev",
     "prepare": "node .husky/install.mjs",
     "lint": "eslint src vite.config.ts eslint.config.mjs .husky/install.mjs --max-warnings 0",

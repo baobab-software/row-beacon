@@ -47,6 +47,50 @@ pub async fn set(
     Ok(())
 }
 
+pub async fn update(
+    pool: &SqlitePool,
+    scope: SettingScope,
+    scope_id: &str,
+    values: &[(&str, &str)],
+    deletes: &[&str],
+) -> AppResult<()> {
+    let mut transaction = pool.begin().await.map_err(|_| AppError::storage())?;
+    let timestamp = chrono::Utc::now().to_rfc3339();
+    for (key, value_json) in values {
+        sqlx::query(
+            "INSERT INTO settings (id, scope, scope_id, key, value_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (scope, scope_id, key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at = excluded.updated_at",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(scope.as_str())
+        .bind(scope_id)
+        .bind(key)
+        .bind(value_json)
+        .bind(&timestamp)
+        .bind(&timestamp)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| AppError::storage())?;
+    }
+    for key in deletes {
+        sqlx::query("DELETE FROM settings WHERE scope = ? AND scope_id = ? AND key = ?")
+            .bind(scope.as_str())
+            .bind(scope_id)
+            .bind(key)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|_| AppError::storage())?;
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|_| AppError::storage())?;
+    Ok(())
+}
+
 #[allow(dead_code)]
 pub async fn delete(
     pool: &SqlitePool,
@@ -116,6 +160,30 @@ mod tests {
                 .await
                 .unwrap(),
             None
+        );
+
+        update(
+            storage.pool(),
+            SettingScope::Application,
+            "",
+            &[("first", "\"one\""), ("second", "\"two\"")],
+            &["key"],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            get(storage.pool(), SettingScope::Application, "", "first")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("\"one\"")
+        );
+        assert_eq!(
+            get(storage.pool(), SettingScope::Application, "", "second")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("\"two\"")
         );
     }
 }

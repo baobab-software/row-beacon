@@ -2,6 +2,15 @@
 identifier = "allow-local-workspace"
 description = "Allows the local main window to use RowBeacon workspace commands."
 commands.allow = [
+    "collaboration_status",
+    "collaboration_health",
+    "collaboration_browser",
+    "collaboration_guest",
+    "collaboration_start",
+    "collaboration_poll",
+    "collaboration_cancel",
+    "collaboration_disconnect",
+    "collaboration_workspace",
     "initialize_application",
     "application_preferences",
     "automation_playbooks",

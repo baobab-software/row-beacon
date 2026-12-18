@@ -14,6 +14,7 @@ pub enum ErrorCode {
     InvalidConnectionConfiguration,
     InvalidConnectionUrl,
     AuthenticationFailed,
+    AuthenticationTimeout,
     DatabaseNotFound,
     HostResolutionFailed,
     ConnectionRefused,
@@ -21,6 +22,8 @@ pub enum ErrorCode {
     TlsError,
     CredentialStorageUnavailable,
     CredentialNotFound,
+    SharedItemConflict,
+    SharedItemUnavailable,
     SessionNotFound,
     SessionAlreadyExists,
     NotInitialized,
@@ -68,6 +71,7 @@ impl ErrorCode {
             ErrorCode::InvalidConnectionConfiguration => "INVALID_CONNECTION_CONFIGURATION",
             ErrorCode::InvalidConnectionUrl => "INVALID_CONNECTION_URL",
             ErrorCode::AuthenticationFailed => "AUTHENTICATION_FAILED",
+            ErrorCode::AuthenticationTimeout => "AUTHENTICATION_TIMEOUT",
             ErrorCode::DatabaseNotFound => "DATABASE_NOT_FOUND",
             ErrorCode::HostResolutionFailed => "HOST_RESOLUTION_FAILED",
             ErrorCode::ConnectionRefused => "CONNECTION_REFUSED",
@@ -75,6 +79,8 @@ impl ErrorCode {
             ErrorCode::TlsError => "TLS_ERROR",
             ErrorCode::CredentialStorageUnavailable => "CREDENTIAL_STORAGE_UNAVAILABLE",
             ErrorCode::CredentialNotFound => "CREDENTIAL_NOT_FOUND",
+            ErrorCode::SharedItemConflict => "SHARED_ITEM_CONFLICT",
+            ErrorCode::SharedItemUnavailable => "SHARED_ITEM_UNAVAILABLE",
             ErrorCode::SessionNotFound => "SESSION_NOT_FOUND",
             ErrorCode::SessionAlreadyExists => "SESSION_ALREADY_EXISTS",
             ErrorCode::NotInitialized => "NOT_INITIALIZED",
@@ -108,6 +114,7 @@ impl AppError {
             retryable: matches!(
                 code,
                 ErrorCode::AuthenticationFailed
+                    | ErrorCode::AuthenticationTimeout
                     | ErrorCode::DatabaseNotFound
                     | ErrorCode::HostResolutionFailed
                     | ErrorCode::ConnectionRefused
