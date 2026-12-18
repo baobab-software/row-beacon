@@ -25,6 +25,7 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
+                let _ = window.unminimize();
                 let _ = window.set_focus();
             }
         }));
@@ -43,7 +44,9 @@ pub fn run() {
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 #[cfg(any(windows, target_os = "linux"))]
-                app.deep_link().register_all()?;
+                if let Err(error) = app.deep_link().register_all() {
+                    tracing::warn!(%error, "deep-link registration failed");
+                }
                 let handle = app.handle().clone();
                 app.deep_link().on_open_url(move |event| {
                     let return_url = event.urls().iter().any(|url| {
@@ -53,6 +56,7 @@ pub fn run() {
                     });
                     if return_url && let Some(window) = handle.get_webview_window("main") {
                         let _ = window.show();
+                        let _ = window.unminimize();
                         let _ = window.set_focus();
                     }
                 });

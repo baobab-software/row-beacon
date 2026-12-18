@@ -29,10 +29,13 @@ const CLIENT: &str = "row-beacon-desktop";
 const ORIGIN: &str = "collaboration.hub.origin";
 const PREFERRED_ORIGIN: &str = "collaboration.hub.preferredOrigin";
 const GUEST: &str = "collaboration.guest";
+const ACTIVE_CREDENTIAL: &str = "collaboration.hub.activeCredential";
+const PENDING_REVOCATIONS: &str = "collaboration.hub.pendingRevocations";
 
 #[derive(Default)]
 pub struct DesktopHub {
     pending: Mutex<Option<Pending>>,
+    auth: Mutex<()>,
     revision: AtomicU64,
 }
 impl DesktopHub {
@@ -40,6 +43,16 @@ impl DesktopHub {
         let mut locked = self.pending.lock().await;
         self.revision.fetch_add(1, Ordering::SeqCst);
         *locked = None;
+    }
+
+    async fn cancel_attempt(&self, id: Uuid) -> bool {
+        let mut locked = self.pending.lock().await;
+        if locked.as_ref().is_none_or(|attempt| attempt.id != id) {
+            return false;
+        }
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        *locked = None;
+        true
     }
 }
 struct Pending {
@@ -142,6 +155,12 @@ struct Health {
     api_version: u32,
     auth_provider: String,
 }
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingRevocation {
+    hub: String,
+    credential: String,
+}
 
 fn origin(raw: &str) -> AppResult<Url> {
     let invalid = || {
@@ -168,6 +187,9 @@ fn credential(hub: &Url) -> String {
         "rowbeacon/collaboration/{}",
         sha256_hex(hub.as_str().as_bytes())
     )
+}
+fn generated_credential(hub: &Url) -> String {
+    format!("{}/{}", credential(hub), Uuid::new_v4())
 }
 async fn saved_origin(state: &AppState, key: &str) -> AppResult<Option<Url>> {
     let services = state.services()?;
@@ -197,6 +219,179 @@ async fn guest_preference(state: &AppState, guest: bool) -> AppResult<()> {
         "",
         GUEST,
         if guest { "true" } else { "false" },
+    )
+    .await
+}
+
+async fn credential_reference(state: &AppState, hub: &Url) -> AppResult<String> {
+    let services = state.services()?;
+    let stored = repository::get(
+        services.storage.pool(),
+        SettingScope::Application,
+        "",
+        ACTIVE_CREDENTIAL,
+    )
+    .await?;
+    match stored {
+        Some(text) => {
+            let reference =
+                serde_json::from_str::<String>(&text).map_err(|_| AppError::storage())?;
+            let prefix = format!("{}/", credential(hub));
+            if reference != credential(hub)
+                && reference
+                    .strip_prefix(&prefix)
+                    .is_none_or(|id| Uuid::parse_str(id).is_err())
+            {
+                return Err(AppError::storage());
+            }
+            Ok(reference)
+        }
+        None => Ok(credential(hub)),
+    }
+}
+
+async fn active_credential_reference(state: &AppState, hub: &Url) -> AppResult<Option<String>> {
+    let services = state.services()?;
+    if repository::get(
+        services.storage.pool(),
+        SettingScope::Application,
+        "",
+        ACTIVE_CREDENTIAL,
+    )
+    .await?
+    .is_some()
+    {
+        return credential_reference(state, hub).await.map(Some);
+    }
+    let legacy = credential(hub);
+    match services.credentials.retrieve(&legacy).await {
+        Ok(_) => Ok(Some(legacy)),
+        Err(error) if error.code == ErrorCode::CredentialNotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+async fn pending_revocations(state: &AppState) -> AppResult<Vec<PendingRevocation>> {
+    let services = state.services()?;
+    repository::get(
+        services.storage.pool(),
+        SettingScope::Application,
+        "",
+        PENDING_REVOCATIONS,
+    )
+    .await?
+    .map(|text| serde_json::from_str(&text).map_err(|_| AppError::storage()))
+    .transpose()
+    .map(|pending| pending.unwrap_or_default())
+}
+
+fn queue_revocation(pending: &mut Vec<PendingRevocation>, hub: &Url, reference: String) {
+    if !pending
+        .iter()
+        .any(|entry| entry.hub == hub.as_str() && entry.credential == reference)
+    {
+        pending.push(PendingRevocation {
+            hub: hub.as_str().to_owned(),
+            credential: reference,
+        });
+    }
+}
+
+async fn save_pending_revocations(
+    state: &AppState,
+    pending: &[PendingRevocation],
+) -> AppResult<()> {
+    let services = state.services()?;
+    let encoded = serde_json::to_string(pending).map_err(|_| AppError::storage())?;
+    let values = if pending.is_empty() {
+        Vec::new()
+    } else {
+        vec![(PENDING_REVOCATIONS, encoded.as_str())]
+    };
+    let deletes = if pending.is_empty() {
+        &[PENDING_REVOCATIONS][..]
+    } else {
+        &[][..]
+    };
+    repository::update(
+        services.storage.pool(),
+        SettingScope::Application,
+        "",
+        &values,
+        deletes,
+    )
+    .await
+}
+
+async fn process_pending_revocations(state: &AppState, auth: &DesktopHub) -> AppResult<bool> {
+    let _guard = auth.auth.lock().await;
+    let services = state.services()?;
+    let mut pending = pending_revocations(state).await?;
+    let mut confirmed = true;
+    let mut index = 0;
+    while index < pending.len() {
+        let hub = origin(&pending[index].hub)?;
+        let reference = pending[index].credential.clone();
+        let token = match services.credentials.retrieve(&reference).await {
+            Ok(token) => token,
+            Err(error) if error.code == ErrorCode::CredentialNotFound => {
+                confirmed = false;
+                index += 1;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let reply = request(
+            &hub,
+            "/api/v1/session/revoke",
+            Method::POST,
+            Some(&token),
+            None,
+        )
+        .await;
+        let revoked = match reply {
+            Ok((status, _)) => status.is_success() || status == StatusCode::UNAUTHORIZED,
+            Err(error) if error.code == ErrorCode::ConnectionRefused => false,
+            Err(error) => return Err(error),
+        };
+        if !revoked {
+            confirmed = false;
+            index += 1;
+            continue;
+        }
+        services.credentials.delete(&reference).await?;
+        pending.remove(index);
+        save_pending_revocations(state, &pending).await?;
+    }
+    Ok(confirmed)
+}
+
+async fn sign_out_locally(state: &AppState, auth: &DesktopHub) -> AppResult<()> {
+    let _guard = auth.auth.lock().await;
+    let services = state.services()?;
+    let hub = saved_origin(state, ORIGIN).await?;
+    let mut pending = pending_revocations(state).await?;
+    if let Some(hub) = hub.as_ref()
+        && let Some(reference) = active_credential_reference(state, hub).await?
+    {
+        queue_revocation(&mut pending, hub, reference);
+    }
+    let encoded = serde_json::to_string(&pending).map_err(|_| AppError::storage())?;
+    let mut values = vec![(GUEST, "true")];
+    if !pending.is_empty() {
+        values.push((PENDING_REVOCATIONS, encoded.as_str()));
+    }
+    let deletes = if pending.is_empty() {
+        &[ACTIVE_CREDENTIAL, PENDING_REVOCATIONS][..]
+    } else {
+        &[ACTIVE_CREDENTIAL][..]
+    };
+    repository::update(
+        services.storage.pool(),
+        SettingScope::Application,
+        "",
+        &values,
+        deletes,
     )
     .await
 }
@@ -262,19 +457,50 @@ async fn is_guest(state: &AppState) -> AppResult<bool> {
 }
 
 #[tauri::command]
-pub async fn collaboration_status(state: State<'_, AppState>) -> AppResult<HubStatus> {
+pub async fn collaboration_status(
+    state: State<'_, AppState>,
+    auth: State<'_, DesktopHub>,
+) -> AppResult<HubStatus> {
     let services = state.services()?;
     let guest = is_guest(&state).await?;
     let saved = saved_origin(&state, ORIGIN).await?;
     let mut unavailable = false;
     let session = match saved.as_ref().filter(|_| !guest) {
         Some(hub) => {
-            let key = credential(hub);
-            match services.credentials.retrieve(&key).await {
-                Ok(token) => match session(hub, &token).await {
+            let (reference, token) = {
+                let _guard = auth.auth.lock().await;
+                let reference = credential_reference(&state, hub).await?;
+                match services.credentials.retrieve(&reference).await {
+                    Ok(token) => (Some(reference), Some(token)),
+                    Err(error) if error.code == ErrorCode::CredentialNotFound => (None, None),
+                    Err(error) => return Err(error),
+                }
+            };
+            match (reference, token) {
+                (Some(reference), Some(token)) => match session(hub, &token).await {
                     Ok(Some(session)) => Some(session),
                     Ok(None) => {
-                        services.credentials.delete(&key).await?;
+                        let _guard = auth.auth.lock().await;
+                        if !is_guest(&state).await?
+                            && credential_reference(&state, hub).await? == reference
+                        {
+                            let still_current = services
+                                .credentials
+                                .retrieve(&reference)
+                                .await
+                                .is_ok_and(|current| current.as_str() == token.as_str());
+                            if still_current {
+                                services.credentials.delete(&reference).await?;
+                                repository::update(
+                                    services.storage.pool(),
+                                    SettingScope::Application,
+                                    "",
+                                    &[],
+                                    &[ACTIVE_CREDENTIAL],
+                                )
+                                .await?;
+                            }
+                        }
                         None
                     }
                     Err(error) if error.code == ErrorCode::ConnectionRefused => {
@@ -283,8 +509,8 @@ pub async fn collaboration_status(state: State<'_, AppState>) -> AppResult<HubSt
                     }
                     Err(error) => return Err(error),
                 },
-                Err(error) if error.code == ErrorCode::CredentialNotFound => None,
-                Err(error) => return Err(error),
+                (None, None) => None,
+                _ => unreachable!("credential reference and token are read together"),
             }
         }
         None => None,
@@ -392,10 +618,23 @@ async fn poll_device(
             ));
         }
         tokio::time::sleep(interval).await;
-        let reply = request(
-            hub, "/api/auth/device/token", Method::POST, None,
-            Some(json!({"client_id": CLIENT, "grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": code})),
-        ).await;
+        let reply = tokio::time::timeout_at(
+            tokio::time::Instant::from_std(expires),
+            request(
+                hub,
+                "/api/auth/device/token",
+                Method::POST,
+                None,
+                Some(json!({"client_id": CLIENT, "grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": code})),
+            ),
+        )
+        .await
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::AuthenticationTimeout,
+                "The GitHub sign-in code expired. Start again.",
+            )
+        })?;
         let (status, mut result) = match reply {
             Ok(reply) => {
                 failures = 0;
@@ -479,32 +718,56 @@ pub async fn collaboration_poll(
     *locked = None;
     let (token, session) = result?;
     let services = state.services()?;
-    let prior = saved_origin(&state, ORIGIN).await?;
-    let reference = credential(&hub);
-    services.credentials.store(&reference, &token).await?;
-    let save_origin = repository::set(
-        services.storage.pool(),
-        SettingScope::Application,
-        "",
-        ORIGIN,
-        &json!(hub.as_str()).to_string(),
-    )
-    .await;
-    if let Err(error) = save_origin {
-        let _ = services.credentials.delete(&reference).await;
-        return Err(error);
+    {
+        let _guard = pending.auth.lock().await;
+        let prior = saved_origin(&state, ORIGIN).await?;
+        let prior_reference = match prior.as_ref() {
+            Some(prior) => active_credential_reference(&state, prior).await?,
+            None => None,
+        };
+        let mut revocations = pending_revocations(&state).await?;
+        if let (Some(prior), Some(reference)) = (prior.as_ref(), prior_reference) {
+            queue_revocation(&mut revocations, prior, reference);
+        }
+        let revocations_json =
+            serde_json::to_string(&revocations).map_err(|_| AppError::storage())?;
+        let reference = generated_credential(&hub);
+        services.credentials.store(&reference, &token).await?;
+        let origin_json = json!(hub.as_str()).to_string();
+        let reference_json = json!(reference.as_str()).to_string();
+        let update = repository::update(
+            services.storage.pool(),
+            SettingScope::Application,
+            "",
+            &[
+                (ORIGIN, &origin_json),
+                (ACTIVE_CREDENTIAL, &reference_json),
+                (GUEST, "false"),
+                (PENDING_REVOCATIONS, &revocations_json),
+            ],
+            &[],
+        )
+        .await;
+        if let Err(error) = update {
+            let _ = services.credentials.delete(&reference).await;
+            return Err(error);
+        }
     }
-    guest_preference(&state, false).await?;
-    if let Some(prior) = prior.filter(|prior| prior != &hub) {
-        let _ = revoke_local(&state, &prior).await;
+    if let Err(error) = process_pending_revocations(&state, &pending).await {
+        tracing::warn!(
+            code = error.code.as_str(),
+            "previous Hub session revocation failed"
+        );
     }
     Ok(Some(session))
 }
 
 #[tauri::command]
-pub async fn collaboration_cancel(pending: State<'_, DesktopHub>) -> AppResult<()> {
-    pending.cancel().await;
-    Ok(())
+pub async fn collaboration_cancel(
+    pending: State<'_, DesktopHub>,
+    attempt_id: Uuid,
+) -> AppResult<bool> {
+    Ok(pending.cancel_attempt(attempt_id).await)
 }
 
 #[tauri::command]
@@ -516,36 +779,19 @@ pub async fn collaboration_guest(
     guest_preference(&state, true).await
 }
 
-async fn revoke_local(state: &AppState, hub: &Url) -> AppResult<bool> {
-    let services = state.services()?;
-    let key = credential(hub);
-    let token = match services.credentials.retrieve(&key).await {
-        Ok(token) => token,
-        Err(error) if error.code == ErrorCode::CredentialNotFound => return Ok(true),
-        Err(error) => return Err(error),
-    };
-    services.credentials.delete(&key).await?;
-    Ok(request(
-        hub,
-        "/api/v1/session/revoke",
-        Method::POST,
-        Some(&token),
-        None,
-    )
-    .await
-    .is_ok_and(|(status, _)| status.is_success() || status == StatusCode::UNAUTHORIZED))
-}
-
 #[tauri::command]
 pub async fn collaboration_disconnect(
     state: State<'_, AppState>,
     pending: State<'_, DesktopHub>,
 ) -> AppResult<bool> {
     pending.cancel().await;
-    guest_preference(&state, true).await?;
-    match saved_origin(&state, ORIGIN).await? {
-        Some(hub) => revoke_local(&state, &hub).await,
-        None => Ok(true),
+    sign_out_locally(&state, &pending).await?;
+    match process_pending_revocations(&state, &pending).await {
+        Ok(confirmed) => Ok(confirmed),
+        Err(error) => {
+            tracing::warn!(code = error.code.as_str(), "Hub session revocation failed");
+            Ok(false)
+        }
     }
 }
 
@@ -596,6 +842,9 @@ pub enum Operation {
     Items {
         after: Option<uuid::Uuid>,
     },
+    Item {
+        id: uuid::Uuid,
+    },
     Changes {
         after: String,
     },
@@ -639,6 +888,7 @@ fn cursor(text: &str) -> AppResult<u64> {
 #[tauri::command]
 pub async fn collaboration_workspace(
     state: State<'_, AppState>,
+    auth: State<'_, DesktopHub>,
     workspace: String,
     operation: Operation,
 ) -> AppResult<Value> {
@@ -649,26 +899,28 @@ pub async fn collaboration_workspace(
     {
         return Err(AppError::validation("Invalid workspace identifier."));
     }
-    if is_guest(&state).await? {
-        return Err(AppError::new(
-            ErrorCode::AuthenticationFailed,
-            "Connect to a RowBeacon Hub first.",
-        ));
-    }
-    let hub = saved_origin(&state, ORIGIN)
-        .await?
-        .ok_or_else(|| AppError::validation("Connect to a RowBeacon Hub first."))?;
-    let token = state
-        .services()?
-        .credentials
-        .retrieve(&credential(&hub))
-        .await?;
+    let (hub, token) = {
+        let _guard = auth.auth.lock().await;
+        if is_guest(&state).await? {
+            return Err(AppError::new(
+                ErrorCode::AuthenticationFailed,
+                "Connect to a RowBeacon Hub first.",
+            ));
+        }
+        let hub = saved_origin(&state, ORIGIN)
+            .await?
+            .ok_or_else(|| AppError::validation("Connect to a RowBeacon Hub first."))?;
+        let reference = credential_reference(&state, &hub).await?;
+        let token = state.services()?.credentials.retrieve(&reference).await?;
+        (hub, token)
+    };
     let (path, method, body) = match operation {
         Operation::Items { after } => (
             after.map_or("items".to_owned(), |id| format!("items?after={id}")),
             Method::GET,
             None,
         ),
+        Operation::Item { id } => (format!("items/{id}"), Method::GET, None),
         Operation::Changes { after } => (
             format!("changes?after={}", cursor(&after)?),
             Method::GET,
@@ -1001,5 +1253,68 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::AuthenticationTimeout);
+    }
+
+    #[tokio::test]
+    async fn cancellation_only_wins_for_the_matching_pending_attempt() {
+        let desktop = DesktopHub::default();
+        let hub = origin("http://localhost:3000").unwrap();
+        let verification = verification_url(&hub, "/device").unwrap();
+        let id = Uuid::new_v4();
+        let (cancel, _) = watch::channel(());
+        *desktop.pending.lock().await = Some(Pending {
+            id,
+            hub,
+            verification,
+            code: Zeroizing::new("device-code-fixture".into()),
+            interval: Duration::from_secs(1),
+            expires: Instant::now() + Duration::from_secs(60),
+            cancel,
+            waiting: true,
+        });
+
+        assert!(!desktop.cancel_attempt(Uuid::new_v4()).await);
+        assert!(desktop.pending.lock().await.is_some());
+        assert!(desktop.cancel_attempt(id).await);
+        assert!(!desktop.cancel_attempt(id).await);
+    }
+
+    #[tokio::test]
+    async fn in_flight_device_request_is_bounded_by_the_code_deadline() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 2048];
+                let Ok(count) = socket.read(&mut chunk) else {
+                    return;
+                };
+                if count == 0 {
+                    return;
+                }
+                request.extend_from_slice(&chunk[..count]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(200));
+            let _ = write!(
+                socket,
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+        });
+
+        let error = poll_device(
+            &origin(&endpoint).unwrap(),
+            "device-code-fixture",
+            Duration::from_millis(1),
+            Instant::now() + Duration::from_millis(50),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthenticationTimeout);
+        server.join().unwrap();
     }
 }

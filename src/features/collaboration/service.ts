@@ -26,6 +26,10 @@ export type RecordItem = {
   version: number;
   data: Record<string, unknown>;
 };
+export type RecordDetail = Omit<RecordItem, "data"> & {
+  data: Record<string, unknown> | null;
+  deleted: boolean;
+};
 export type Activity = {
   cursor: string;
   id: string;
@@ -38,6 +42,7 @@ export type Activity = {
 export type Provider = "github" | "jira" | "slack" | "teams";
 type Operation =
   | { type: "items"; after?: string }
+  | { type: "item"; id: string }
   | { type: "members" }
   | { type: "integrations" }
   | {
@@ -81,7 +86,8 @@ export const hub = {
     invoke<Session | null>("collaboration_poll", { attemptId }),
   openBrowser: (attemptId?: string) =>
     invoke<void>("collaboration_browser", { attemptId }),
-  cancel: () => invoke<void>("collaboration_cancel"),
+  cancel: (attemptId: string) =>
+    invoke<boolean>("collaboration_cancel", { attemptId }),
   guest: () => invoke<void>("collaboration_guest"),
   disconnect: () => invoke<boolean>("collaboration_disconnect"),
 };

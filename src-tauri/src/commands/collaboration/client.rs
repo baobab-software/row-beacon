@@ -63,8 +63,14 @@ pub(super) fn success(status: StatusCode, value: Value) -> AppResult<Value> {
             "Your Hub session expired. Sign in again.",
         ),
         403 => AppError::validation("Your role does not allow this action."),
-        404 => AppError::validation("The workspace or item is unavailable."),
-        409 => AppError::validation("The shared item changed. Refresh the workspace."),
+        404 => AppError::new(
+            ErrorCode::SharedItemUnavailable,
+            "The workspace or item is unavailable.",
+        ),
+        409 => AppError::new(
+            ErrorCode::SharedItemConflict,
+            "The shared item changed. Review the current version before saving again.",
+        ),
         _ => AppError::validation("The Hub could not complete this request."),
     })
 }

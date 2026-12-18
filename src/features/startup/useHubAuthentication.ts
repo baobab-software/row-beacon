@@ -19,13 +19,17 @@ export function useHubAuthentication(ready: boolean) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const revision = useRef(0);
+  const refreshRequest = useRef(0);
   const entered = useRef(false);
 
   const refresh = useCallback(async () => {
     const current = revision.current;
+    const request = ++refreshRequest.current;
+    const isCurrent = () =>
+      current === revision.current && request === refreshRequest.current;
     try {
       const saved = await hub.status();
-      if (current !== revision.current) return;
+      if (!isCurrent()) return;
       if (saved.origin) setServer(saved.origin);
       if (!saved.unavailable) setSession(saved.session ?? undefined);
       if (saved.session || saved.guest) entered.current = true;
@@ -33,12 +37,12 @@ export function useHubAuthentication(ready: boolean) {
       setError(saved.unavailable ? offlineMessage : "");
       setPhase(restoredPhase(saved));
     } catch {
-      if (current === revision.current) {
+      if (isCurrent()) {
         setError(offlineMessage);
         setPhase("failed");
       }
     } finally {
-      if (current === revision.current) setRestoring(false);
+      if (isCurrent()) setRestoring(false);
     }
   }, []);
 
@@ -92,6 +96,7 @@ export function useHubAuthentication(ready: boolean) {
 
   async function cancel(asGuest = false) {
     const current = ++revision.current;
+    const activeAttempt = attempt;
     setBusy(false);
     setRestoring(false);
     setAttempt(undefined);
@@ -108,7 +113,17 @@ export function useHubAuthentication(ready: boolean) {
     }
     try {
       if (asGuest) await hub.guest();
-      else await hub.cancel();
+      else if (activeAttempt) {
+        const cancelled = await hub.cancel(activeAttempt.id);
+        if (current !== revision.current) return;
+        if (!cancelled) {
+          await refresh();
+          if (current === revision.current)
+            setNotice(
+              "Sign-in completed before cancellation; refreshing session state.",
+            );
+        }
+      }
     } catch (failure) {
       if (current === revision.current)
         setError(

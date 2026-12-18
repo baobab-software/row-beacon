@@ -30,9 +30,11 @@ describe("Hub desktop commands", () => {
   });
 
   it("cancels and signs out through Rust", async () => {
-    await hub.cancel();
+    await hub.cancel("attempt-1");
     await hub.disconnect();
-    expect(invoke).toHaveBeenNthCalledWith(1, "collaboration_cancel");
+    expect(invoke).toHaveBeenNthCalledWith(1, "collaboration_cancel", {
+      attemptId: "attempt-1",
+    });
     expect(invoke).toHaveBeenNthCalledWith(2, "collaboration_disconnect");
   });
 

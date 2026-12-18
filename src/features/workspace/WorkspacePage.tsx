@@ -270,6 +270,14 @@ export function WorkspacePage({
           )
         }
       >
+        {(auth.error || auth.notice) && (
+          <div className="mb-3">
+            <Feedback
+              message={auth.error || auth.notice}
+              error={!!auth.error}
+            />
+          </div>
+        )}
         {notice && (
           <div className="mb-3">
             <Feedback message={notice} error />
