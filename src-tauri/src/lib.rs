@@ -51,11 +51,9 @@ pub fn run() {
                             && url.host_str().is_none_or(|host| host == "auth")
                             && url.path() == "/complete"
                     });
-                    if return_url {
-                        if let Some(window) = handle.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                        }
+                    if return_url && let Some(window) = handle.get_webview_window("main") {
+                        let _ = window.show();
+                        let _ = window.set_focus();
                     }
                 });
             }
@@ -241,7 +239,7 @@ pub fn run() {
             commands::bundle::bundle_verify_review,
             commands::bundle::bundle_delete_review,
         ])
-        .build(tauri::generate_context!())
+        .build(app_context())
         .expect("error while building tauri application");
 
     app.run(|handle, event| {
@@ -264,4 +262,14 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+fn app_context() -> tauri::Context<tauri::Wry> {
+    tauri::test::mock_context(tauri::test::noop_assets())
+}
+
+#[cfg(not(test))]
+fn app_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
 }

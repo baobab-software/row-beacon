@@ -52,6 +52,9 @@ printpdf = { version = "0.13", default-features = false }
 tauri-plugin-deep-link = "2.6.3"
 tauri-plugin-single-instance = { version = "2.5.5", features = ["deep-link"] }
 
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+
 [features]
 # Enables the in-memory credential provider for integration tests only.
 # Never enable this feature in a release build.
