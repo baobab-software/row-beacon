@@ -21,6 +21,9 @@ export function useHubAuthentication(ready: boolean) {
   const revision = useRef(0);
   const refreshRequest = useRef(0);
   const entered = useRef(false);
+  const polling = useRef<{ id: string; result: Promise<Session | null> }>(
+    undefined,
+  );
 
   const refresh = useCallback(async () => {
     const current = revision.current;
@@ -70,9 +73,11 @@ export function useHubAuthentication(ready: boolean) {
     try {
       const approval = await hub.start(server);
       if (current !== revision.current) return;
+      const result = hub.poll(approval.id);
+      polling.current = { id: approval.id, result };
       setAttempt(approval);
       setPhase("waiting");
-      const authorized = await hub.poll(approval.id);
+      const authorized = await result;
       if (current !== revision.current || !authorized) return;
       setPhase("completing");
       entered.current = true;
@@ -97,6 +102,10 @@ export function useHubAuthentication(ready: boolean) {
   async function cancel(asGuest = false) {
     const current = ++revision.current;
     const activeAttempt = attempt;
+    const result =
+      activeAttempt?.id === polling.current?.id
+        ? polling.current?.result
+        : undefined;
     setBusy(false);
     setRestoring(false);
     setAttempt(undefined);
@@ -116,7 +125,19 @@ export function useHubAuthentication(ready: boolean) {
       else if (activeAttempt) {
         const cancelled = await hub.cancel(activeAttempt.id);
         if (current !== revision.current) return;
-        if (!cancelled) {
+        if (!cancelled && result) {
+          try {
+            const committed = await result;
+            if (current !== revision.current || !committed) return;
+          } catch (failure) {
+            if (current === revision.current) {
+              const classified = classifyAuthenticationFailure(failure);
+              setPhase(classified.phase);
+              setError(classified.message);
+              setNotice("");
+            }
+            return;
+          }
           await refresh();
           if (current === revision.current)
             setNotice(

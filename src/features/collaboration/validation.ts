@@ -10,6 +10,9 @@ type SharedInput = {
 type SharedField =
   "title" | "body" | `steps.${number}.title` | `steps.${number}.instructions`;
 
+// Keep this ECMAScript whitespace check in sync with is_blank_playbook_step in Rust.
+const isBlankStep = (value: string) => /^\s*$/u.test(value);
+
 export function validateSharedInput(input: SharedInput) {
   const errors: Partial<Record<SharedField, string>> = {};
   const byteLength = (value: string) => new TextEncoder().encode(value).length;
@@ -20,9 +23,9 @@ export function validateSharedInput(input: SharedInput) {
     errors.body = "Content must be 8,000 UTF-8 bytes or fewer.";
   if (input.kind === "playbook") {
     input.steps.forEach((step, index) => {
-      if (!step.title.trim())
+      if (isBlankStep(step.title))
         errors[`steps.${index}.title`] = `Step ${index + 1} title is required.`;
-      if (!step.instructions.trim())
+      if (isBlankStep(step.instructions))
         errors[`steps.${index}.instructions`] =
           `Step ${index + 1} instructions are required.`;
       if (byteLength(step.title) > 160)

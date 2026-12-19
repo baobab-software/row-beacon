@@ -51,6 +51,7 @@ export default function CollaborationPage({
         </p>
       </header>
       {session && auth.error && <Feedback message={auth.error} error />}
+      {session && auth.notice && <Feedback message={auth.notice} />}
       {!session ? (
         <div className={card + " max-w-lg"}>
           <GitHubSignIn auth={auth} />
@@ -125,6 +126,16 @@ function visibleRecord(detail: RecordDetail): RecordItem | undefined {
     version: detail.version,
     data: detail.data,
   };
+}
+
+function reconcileRecord(
+  items: RecordItem[],
+  id: string,
+  latest: RecordItem | undefined,
+): RecordItem[] {
+  if (!latest) return items.filter((item) => item.id !== id);
+  if (!items.some((item) => item.id === id)) return [...items, latest];
+  return items.map((item) => (item.id === id ? latest : item));
 }
 
 function SharedWorkspace({
@@ -225,32 +236,80 @@ function SharedWorkspace({
       const loadedThrough = preserveRange
         ? currentData.current.items[currentData.current.items.length - 1]?.id
         : undefined;
-      try {
-        let page = await workspace<ItemPage>(id, { type: "items" });
-        const loaded = [...page.items];
-        while (
-          loadedThrough &&
-          page.next &&
-          page.next.localeCompare(loadedThrough) < 0
-        ) {
-          page = await workspace<ItemPage>(id, {
-            type: "items",
-            after: page.next,
-          });
-          loaded.push(...page.items);
+      const selection = preserveRange
+        ? currentData.current.selected
+        : undefined;
+      const selectionRevision = selection && ++readRevision.current.selection;
+
+      const [list, detail] = await Promise.allSettled([
+        (async () => {
+          let page = await workspace<ItemPage>(id, { type: "items" });
+          const loaded = [...page.items];
+          while (
+            loadedThrough &&
+            page.next &&
+            page.next.localeCompare(loadedThrough) < 0
+          ) {
+            page = await workspace<ItemPage>(id, {
+              type: "items",
+              after: page.next,
+            });
+            loaded.push(...page.items);
+          }
+          return { items: loaded, next: page.next };
+        })(),
+        selection &&
+          workspace<RecordDetail>(id, { type: "item", id: selection.id }),
+      ]);
+      if (!live.current || revision !== readRevision.current.items) return true;
+
+      let reconcile: { id: string; item?: RecordItem } | undefined;
+      let detailFailed = false;
+      if (selection && selectionRevision === readRevision.current.selection) {
+        if (detail.status === "fulfilled" && detail.value) {
+          reconcile = { id: selection.id, item: visibleRecord(detail.value) };
+        } else if (detail.status === "rejected") {
+          if (errorCode(detail.reason) === "SHARED_ITEM_UNAVAILABLE") {
+            reconcile = { id: selection.id };
+          } else {
+            setError(
+              operationMessage(
+                detail.reason,
+                "Could not refresh the selected item.",
+              ),
+            );
+            detailFailed = true;
+          }
         }
-        if (live.current && revision === readRevision.current.items) {
-          setItems(loaded);
-          setNext(page.next);
-        }
-        return true;
-      } catch (failure) {
-        if (live.current && revision === readRevision.current.items)
-          setError(
-            operationMessage(failure, "Could not load shared workspace items."),
-          );
-        return false;
       }
+
+      if (reconcile) {
+        const { id, item } = reconcile;
+        setSelected((current) => (current?.id === id ? item : current));
+      }
+      if (list.status === "fulfilled") {
+        const { items: loaded, next } = list.value;
+        setItems(
+          reconcile
+            ? reconcileRecord(loaded, reconcile.id, reconcile.item)
+            : loaded,
+        );
+        setNext(next);
+      } else {
+        if (reconcile) {
+          const { id, item } = reconcile;
+          setItems((current) => reconcileRecord(current, id, item));
+        }
+        if (!detailFailed) {
+          setError(
+            operationMessage(
+              list.reason,
+              "Could not load shared workspace items.",
+            ),
+          );
+        }
+      }
+      return list.status === "fulfilled" && !detailFailed;
     },
     [id],
   );
@@ -301,68 +360,17 @@ function SharedWorkspace({
       return false;
     }
   }, [id]);
-  const loadSelected = useCallback(async () => {
-    const selected = currentData.current.selected;
-    if (!selected) return true;
-    const revision = ++readRevision.current.selection;
-    try {
-      const latest = await workspace<RecordDetail>(id, {
-        type: "item",
-        id: selected.id,
-      });
-      if (!live.current || revision !== readRevision.current.selection)
-        return true;
-      const item = visibleRecord(latest);
-      if (!item) {
-        setSelected((current) =>
-          current?.id === selected.id ? undefined : current,
-        );
-        setItems((current) =>
-          current.filter((item) => item.id !== selected.id),
-        );
-      } else {
-        setSelected((current) =>
-          current?.id === selected.id ? item : current,
-        );
-        setItems((current) => {
-          const index = current.findIndex(
-            ({ id: itemId }) => itemId === item.id,
-          );
-          if (index < 0) return [...current, item];
-          return current.map((entry) => (entry.id === item.id ? item : entry));
-        });
-      }
-      return true;
-    } catch (failure) {
-      if (live.current && revision === readRevision.current.selection) {
-        if (errorCode(failure) === "SHARED_ITEM_UNAVAILABLE") {
-          setSelected((current) =>
-            current?.id === selected.id ? undefined : current,
-          );
-          setItems((current) =>
-            current.filter((item) => item.id !== selected.id),
-          );
-          return true;
-        }
-        setError(
-          operationMessage(failure, "Could not refresh the selected item."),
-        );
-      }
-      return false;
-    }
-  }, [id]);
   const refresh = useCallback(async () => {
     setError("");
     const results = await Promise.all([
       loadItems(true),
       loadFeed(true),
       loadMembers(),
-      loadSelected(),
     ]);
     const success = results.every(Boolean);
     if (success) setRefreshWarning(false);
     return success;
-  }, [loadFeed, loadItems, loadMembers, loadSelected]);
+  }, [loadFeed, loadItems, loadMembers]);
   useEffect(() => {
     live.current = true;
     void loadItems(false);
@@ -426,7 +434,6 @@ function SharedWorkspace({
       setBusy(false);
       return;
     }
-    setBusy(false);
     setEditor((current) => (current?.key === editorKey ? undefined : current));
     setEditorFeedback((current) =>
       current?.key === editorKey ? undefined : current,
@@ -434,7 +441,11 @@ function SharedWorkspace({
     setEditorConflict((current) =>
       current?.key === editorKey ? undefined : current,
     );
-    if (!(await refresh())) setRefreshWarning(true);
+    try {
+      if (!(await refresh())) setRefreshWarning(true);
+    } finally {
+      setBusy(false);
+    }
   }
   function reloadConflict(editorKey: string, latest: RecordItem) {
     if (
@@ -561,12 +572,14 @@ function SharedWorkspace({
             <div className="flex flex-wrap gap-2">
               <button
                 className={secondaryButton}
+                disabled={busy}
                 onClick={() => edit("investigation", null)}
               >
                 New investigation
               </button>
               <button
                 className={secondaryButton}
+                disabled={busy}
                 onClick={() => edit("playbook", null)}
               >
                 Share playbook
@@ -655,6 +668,7 @@ function SharedWorkspace({
               {canEdit(selected) && (
                 <button
                   className={secondaryButton}
+                  disabled={busy}
                   onClick={() => edit(selected.kind, null, selected)}
                 >
                   Edit shared {selected.kind}
@@ -697,7 +711,8 @@ function SharedWorkspace({
                         if (delivery) {
                           const submittedProvider = delivery;
                           const submittedId = selected.id;
-                          const revision = deliveryRevision.current;
+                          const revision = ++deliveryRevision.current;
+                          setDeliveryResult(undefined);
                           void update(async () => {
                             await workspace(id, {
                               type: "notify_provider",
@@ -744,6 +759,7 @@ function SharedWorkspace({
                           <button
                             key={kind}
                             className={secondaryButton}
+                            disabled={busy}
                             onClick={() => edit(kind, selected.id)}
                           >
                             Add {kind}
@@ -771,6 +787,7 @@ function SharedWorkspace({
                         {canEdit(item) && (
                           <button
                             className={secondaryButton}
+                            disabled={busy}
                             onClick={() => edit(item.kind, selected.id, item)}
                           >
                             Edit {item.kind}
@@ -907,6 +924,18 @@ function SharedEditor({
                 "",
             )}
           </p>
+          {Array.isArray(conflict.data.steps) && (
+            <ol className="grid list-decimal gap-2 pl-5">
+              {conflict.data.steps.map((step, index) => (
+                <li key={index}>
+                  <p className="font-medium">{String(step.title ?? "")}</p>
+                  <p className="whitespace-pre-wrap break-words">
+                    {String(step.instructions ?? "")}
+                  </p>
+                </li>
+              ))}
+            </ol>
+          )}
           <button
             type="button"
             className={secondaryButton}

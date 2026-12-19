@@ -40,6 +40,7 @@ export function AccountSettings({ auth }: { auth: HubAuthentication }) {
   return (
     <>
       {auth.error && <Feedback message={auth.error} error />}
+      {auth.notice && <Feedback message={auth.notice} />}
       {profileError && <Feedback message={profileError} error />}
       <div className={card}>
         <h3 className="mb-3 text-base font-semibold">Profile</h3>

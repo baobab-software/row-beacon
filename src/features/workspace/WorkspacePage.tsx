@@ -89,6 +89,8 @@ export function WorkspacePage({
   const hash = useWorkspaceHash();
   const settings =
     route.path === "/settings" ? getSettingsSection(hash) : undefined;
+  const showGlobalAuthFeedback =
+    route.path !== "/collaboration" && settings?.id !== "account";
   const [data, setData] = useState(initial);
   const [drafts, setDrafts] = useState<QueryDraft[]>([]);
   const [requestedQuery, setRequestedQuery] = useState<OpenQuery>();
@@ -270,12 +272,10 @@ export function WorkspacePage({
           )
         }
       >
-        {(auth.error || auth.notice) && (
-          <div className="mb-3">
-            <Feedback
-              message={auth.error || auth.notice}
-              error={!!auth.error}
-            />
+        {showGlobalAuthFeedback && (auth.error || auth.notice) && (
+          <div className="mb-3 grid gap-2">
+            {auth.error && <Feedback message={auth.error} error />}
+            {auth.notice && <Feedback message={auth.notice} />}
           </div>
         )}
         {notice && (

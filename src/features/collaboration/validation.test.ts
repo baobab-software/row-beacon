@@ -2,6 +2,29 @@ import { describe, expect, it } from "vitest";
 import { validateSharedInput } from "./validation";
 
 describe("validateSharedInput", () => {
+  it.each([
+    [" ", true],
+    ["x", false],
+    ["\u0085", false],
+    ["\uFEFF", true],
+  ] as const)("classifies playbook step text %j like Rust", (text, blank) => {
+    expect(
+      validateSharedInput({
+        kind: "playbook",
+        title: "Playbook",
+        body: "",
+        steps: [{ title: text, instructions: text }],
+      }),
+    ).toEqual(
+      blank
+        ? {
+            "steps.0.title": "Step 1 title is required.",
+            "steps.0.instructions": "Step 1 instructions are required.",
+          }
+        : {},
+    );
+  });
+
   it("measures every Hub content limit in UTF-8 bytes", () => {
     expect(
       validateSharedInput({
