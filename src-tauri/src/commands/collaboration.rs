@@ -3,7 +3,7 @@ mod client;
 use crate::{
     core::{
         errors::{AppError, AppResult, ErrorCode},
-        state::AppState,
+        state::{AppState, Services},
     },
     features::{
         evidence::sha256_hex,
@@ -17,7 +17,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use std::{
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager, State};
@@ -358,14 +361,38 @@ async fn process_pending_revocations(
             entry.confirmed = true;
         }
 
-        credentials.delete(&entry.credential).await?;
+        if let Err(error) = credentials.delete(&entry.credential).await {
+            tracing::warn!(
+                code = error.code.as_str(),
+                "confirmed Hub session credential cleanup failed"
+            );
+            continue;
+        }
         let _guard = desktop.auth.lock().await;
         let mut current = pending_revocations(pool).await?;
         current.retain(|queued| *queued != entry);
         save_pending_revocations(pool, &current).await?;
     }
     let _guard = desktop.auth.lock().await;
-    Ok(pending_revocations(pool).await?.is_empty())
+    Ok(pending_revocations(pool)
+        .await?
+        .iter()
+        .all(|entry| entry.confirmed))
+}
+
+pub(crate) fn spawn_pending_revocations(app: AppHandle, services: Arc<Services>) {
+    tauri::async_runtime::spawn(async move {
+        let desktop = app.state::<DesktopHub>();
+        if let Err(error) =
+            process_pending_revocations(services.storage.pool(), &services.credentials, &desktop)
+                .await
+        {
+            tracing::warn!(
+                code = error.code.as_str(),
+                "pending Hub session revocation failed"
+            );
+        }
+    });
 }
 
 async fn sign_out_locally(state: &AppState, auth: &DesktopHub) -> AppResult<()> {
@@ -763,18 +790,7 @@ pub async fn collaboration_poll(
         }
     }
     drop(locked);
-    tauri::async_runtime::spawn(async move {
-        let desktop = app.state::<DesktopHub>();
-        if let Err(error) =
-            process_pending_revocations(services.storage.pool(), &services.credentials, &desktop)
-                .await
-        {
-            tracing::warn!(
-                code = error.code.as_str(),
-                "previous Hub session revocation failed"
-            );
-        }
-    });
+    spawn_pending_revocations(app, services);
     Ok(Some(session))
 }
 
@@ -1152,7 +1168,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_confirmed_revocation_survives_a_credential_cleanup_failure() {
+    async fn a_failed_credential_cleanup_does_not_block_later_revocations() {
         let directory = tempfile::tempdir().unwrap();
         let storage = Storage::open(&directory.path().join("rowbeacon.db"))
             .await
@@ -1160,7 +1176,7 @@ mod tests {
         let pool = storage.pool();
         let desktop = DesktopHub::default();
         let credentials = CredentialManager::new(Arc::new(FailFirstDelete::default()));
-        let (endpoint, server) = fixture_sequence(vec![(200, "{}".to_owned())]);
+        let (endpoint, server) = fixture_sequence(vec![(200, "{}".to_owned()); 2]);
         let hub = origin(&endpoint).unwrap();
         let reference = generated_credential(&hub);
         credentials
@@ -1173,23 +1189,30 @@ mod tests {
             "credential": reference,
         }]))
         .unwrap();
-        let missing = generated_credential(&hub);
-        queue_revocation(&mut queue, &hub, missing.clone());
+        let current = generated_credential(&hub);
+        credentials
+            .store(&current, "fixture-current-session-token")
+            .await
+            .unwrap();
+        queue_revocation(&mut queue, &hub, current.clone());
         save_pending_revocations(pool, &queue).await.unwrap();
 
-        assert_eq!(
+        assert!(
             process_pending_revocations(pool, &credentials, &desktop)
                 .await
-                .unwrap_err()
-                .code,
-            ErrorCode::CredentialStorageUnavailable,
+                .unwrap()
         );
         server.join().unwrap();
-        let pending = pending_revocations(pool).await.unwrap();
-        assert_eq!(pending.len(), 2);
+        let mut pending = pending_revocations(pool).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].credential, reference);
         assert!(pending[0].confirmed);
-        assert!(!pending[1].confirmed);
         assert!(credentials.retrieve(&reference).await.is_ok());
+        assert!(credentials.retrieve(&current).await.is_err());
+
+        let missing = generated_credential(&hub);
+        queue_revocation(&mut pending, &hub, missing.clone());
+        save_pending_revocations(pool, &pending).await.unwrap();
 
         assert!(
             !process_pending_revocations(pool, &credentials, &desktop)

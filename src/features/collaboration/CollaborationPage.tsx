@@ -864,6 +864,7 @@ function SharedEditor({
       className={card}
       onSubmit={(event) => {
         event.preventDefault();
+        if (busy) return;
         const validation = validateSharedInput({ kind, title, body, steps });
         setFieldErrors(validation);
         if (Object.keys(validation).length) return;
@@ -951,6 +952,7 @@ function SharedEditor({
           <input
             className={fieldControl}
             required
+            disabled={busy}
             value={title}
             onChange={(event) => setTitle(event.target.value)}
           />
@@ -966,6 +968,7 @@ function SharedEditor({
           className={fieldControl}
           rows={5}
           required={kind !== "investigation" && kind !== "playbook"}
+          disabled={busy}
           value={body}
           onChange={(event) => setBody(event.target.value)}
         />
@@ -984,6 +987,7 @@ function SharedEditor({
                 <input
                   className={fieldControl}
                   required
+                  disabled={busy}
                   value={step.title}
                   onChange={(event) =>
                     setSteps(
@@ -1009,6 +1013,7 @@ function SharedEditor({
                   className={fieldControl}
                   required
                   rows={3}
+                  disabled={busy}
                   value={step.instructions}
                   onChange={(event) =>
                     setSteps(
@@ -1031,7 +1036,7 @@ function SharedEditor({
               </Field>
               <button
                 type="button"
-                disabled={steps.length === 1}
+                disabled={busy || steps.length === 1}
                 className={secondaryButton}
                 onClick={() =>
                   setSteps(steps.filter((entry) => entry.id !== step.id))
@@ -1043,7 +1048,7 @@ function SharedEditor({
           ))}
           <button
             type="button"
-            disabled={steps.length >= 12}
+            disabled={busy || steps.length >= 12}
             className={secondaryButton}
             onClick={() =>
               setSteps([
@@ -1067,6 +1072,7 @@ function SharedEditor({
           }
         >
           <WorkspaceSelect
+            disabled={busy}
             value={option}
             onChange={(event) => setOption(event.target.value)}
           >
@@ -1081,6 +1087,7 @@ function SharedEditor({
       {kind === "investigation" && (
         <Field label="Assigned member">
           <WorkspaceSelect
+            disabled={busy}
             value={assignee}
             onChange={(event) => setAssignee(event.target.value)}
           >
@@ -1096,6 +1103,7 @@ function SharedEditor({
       <label className="workspace-choice">
         <input
           type="checkbox"
+          disabled={busy}
           checked={shared}
           onChange={(event) => setShared(event.target.checked)}
         />{" "}

@@ -39,6 +39,7 @@ pub fn run() {
         .manage(AppState::new())
         .manage(RunningQueries::default())
         .manage(commands::export::Exports::default())
+        .manage(commands::collaboration::DesktopHub::default())
         .setup(|app| {
             #[cfg(desktop)]
             {
@@ -70,6 +71,10 @@ pub fn run() {
                 let state = handle.state::<AppState>();
                 match state.initialize(&handle).await {
                     Ok(services) => {
+                        commands::collaboration::spawn_pending_revocations(
+                            handle.clone(),
+                            services.clone(),
+                        );
                         tauri::async_runtime::spawn(features::automation::delivery::run(
                             services.clone(),
                             handle.clone(),
@@ -81,7 +86,6 @@ pub fn run() {
             });
             Ok(())
         })
-        .manage(commands::collaboration::DesktopHub::default())
         .invoke_handler(tauri::generate_handler![
             commands::collaboration::collaboration_status,
             commands::collaboration::collaboration_health,
