@@ -60,6 +60,8 @@ jobs:
       - run: npm test
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Build desktop installers
+        env:
+          ROWBEACON_HUB_URL: ${{ vars.ROWBEACON_HUB_URL }}
         run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
       - name: Upload installers
         uses: actions/upload-artifact@v4

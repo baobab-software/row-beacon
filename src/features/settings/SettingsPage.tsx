@@ -22,9 +22,12 @@ import { HistoryTable, QueryLibrary, type QueryDraft } from "./QueryTables";
 import { WorkspaceTransfer } from "./WorkspaceTransfer";
 import { sectionGroups, type SettingsSection } from "./settingsModel";
 import { AboutSettings } from "./AboutSettings";
+import { AccountSettings } from "./AccountSettings";
 import { SettingsSidebar } from "./SettingsSidebar";
+import type { HubAuthentication } from "../startup/useHubAuthentication";
 
 export default function SettingsPage({
+  auth,
   section,
   themePreference,
   onThemeChange,
@@ -33,6 +36,7 @@ export default function SettingsPage({
   drafts,
   setDrafts,
 }: {
+  auth: HubAuthentication;
   section: SettingsSection;
   themePreference: WorkspaceThemePreference;
   onThemeChange: (theme: WorkspaceThemePreference) => void;
@@ -166,6 +170,12 @@ export default function SettingsPage({
             </header>
           )}
           {id === "about" && <AboutSettings />}
+          {id === "account" && (
+            <AccountSettings
+              key={auth.session?.user.id ?? "guest"}
+              auth={auth}
+            />
+          )}
           {id === "ai-providers" && <ProviderSettings key={workspace.id} />}
           {id === "appearance" && (
             <AppearanceSettings

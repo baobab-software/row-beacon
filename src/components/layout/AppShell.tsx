@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import type { WorkspaceRoute } from "../../features/workspace/navigation";
 import type { WorkspaceTheme } from "../../features/workspace/useWorkspaceTheme";
 import type { WorkspaceState } from "../../features/workspace/workspaceState";
+import type { HubUser } from "../../features/collaboration/service";
 import { ApplicationHeader } from "./ApplicationHeader";
 import { AppSidebar } from "./AppSidebar";
 
@@ -13,6 +14,9 @@ interface AppShellProps {
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
   notice?: string;
+  account?: HubUser;
+  accountBusy: boolean;
+  onSignOut: () => Promise<void>;
   children: ReactNode;
   overlay?: ReactNode;
   contentKey?: string;
@@ -26,6 +30,9 @@ export function AppShell({
   sidebarCollapsed,
   onToggleSidebar,
   notice,
+  account,
+  accountBusy,
+  onSignOut,
   children,
   overlay,
   contentKey,
@@ -47,12 +54,20 @@ export function AppShell({
           onToggleSidebar,
           onToggleTheme,
           notice,
+          profile: account?.name,
         }}
       />
       <div
         className={`grid min-h-0 flex-1 overflow-hidden bg-workspace-background p-2.5 text-[13px] text-workspace-text lg:p-3 ${sidebarCollapsed ? "grid-cols-[3.5rem_minmax(0,1fr)]" : "grid-cols-[clamp(12rem,16.5vw,15rem)_minmax(0,1fr)]"} gap-2.5`}
       >
-        <AppSidebar route={route} theme={theme} collapsed={sidebarCollapsed} />
+        <AppSidebar
+          route={route}
+          theme={theme}
+          collapsed={sidebarCollapsed}
+          account={account}
+          accountBusy={accountBusy}
+          onSignOut={onSignOut}
+        />
         <main
           ref={content}
           tabIndex={0}

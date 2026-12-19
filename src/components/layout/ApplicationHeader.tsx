@@ -16,6 +16,7 @@ interface WorkspaceToolbar {
   onToggleSidebar: () => void;
   onToggleTheme: () => void;
   notice?: string;
+  profile?: string;
 }
 
 function isDragTarget(target: EventTarget) {
@@ -30,9 +31,11 @@ function isDragTarget(target: EventTarget) {
 export function ApplicationHeader({
   theme,
   workspace,
+  compact = false,
 }: {
   theme: WorkspaceTheme;
   workspace?: WorkspaceToolbar;
+  compact?: boolean;
 }) {
   const controls = useWindowControls();
   const nativeTrafficLights = controls.available && applePlatform;
@@ -74,18 +77,22 @@ export function ApplicationHeader({
         if (!nativeTrafficLights && isDragTarget(event.target))
           void controls.toggleMaximize();
       }}
-      className={`relative z-40 grid h-16 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 border-b border-toolbar-border bg-toolbar-background/90 px-2 text-toolbar-text backdrop-blur-md select-none sm:gap-2 sm:px-3.5 lg:px-4.5 ${controls.maximized ? "" : "rounded-t-2xl"}`}
+      className={`relative z-40 grid shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 border-b px-2 text-toolbar-text select-none sm:gap-2 sm:px-3.5 ${compact ? "h-[2.875rem] border-[#183633] bg-[#092222]" : "h-16 border-toolbar-border bg-toolbar-background/90 backdrop-blur-md lg:px-4.5"} ${controls.maximized ? "" : "rounded-t-2xl"}`}
     >
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 -z-10 overflow-hidden rounded-[inherit] bg-[radial-gradient(ellipse_at_31%_110%,var(--color-toolbar-glow),transparent_62%),linear-gradient(110deg,transparent_48%,var(--color-toolbar-teal)_75%,transparent_92%)]"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 -z-10 hidden overflow-hidden rounded-[inherit] min-[1000px]:block"
-      >
-        <div className="absolute -top-24 left-[55%] h-36 w-[45%] -rotate-12 rounded-[50%] bg-[radial-gradient(ellipse_at_50%_100%,var(--color-toolbar-edge),transparent_68%)] blur-[6px]" />
-      </div>
+      {!compact && (
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 -z-10 overflow-hidden rounded-[inherit] bg-[radial-gradient(ellipse_at_31%_110%,var(--color-toolbar-glow),transparent_62%),linear-gradient(110deg,transparent_48%,var(--color-toolbar-teal)_75%,transparent_92%)]"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 -z-10 hidden overflow-hidden rounded-[inherit] min-[1000px]:block"
+          >
+            <div className="absolute -top-24 left-[55%] h-36 w-[45%] -rotate-12 rounded-[50%] bg-[radial-gradient(ellipse_at_50%_100%,var(--color-toolbar-edge),transparent_68%)] blur-[6px]" />
+          </div>
+        </>
+      )}
       <div className="flex h-full min-w-0 items-center gap-1 sm:gap-2 lg:gap-2.5">
         {nativeTrafficLights ? (
           <div
@@ -96,22 +103,30 @@ export function ApplicationHeader({
         ) : (
           <WindowControls {...controls} />
         )}
-        <div className="flex min-w-0 shrink-0 items-center gap-1.5 xl:ml-1">
+        <div
+          className={`flex min-w-0 shrink-0 items-center ${compact ? "ml-3 gap-2.5" : "gap-1.5 xl:ml-1"}`}
+        >
           <img
             src="/icons/signal-dark.svg"
             alt=""
             width={30}
             height={27}
-            className="h-5 w-auto sm:h-7"
+            className={compact ? "h-6 w-auto" : "h-5 w-auto sm:h-7"}
           />
-          <img
-            src={`/logos/wordmark-${theme}.svg`}
-            width={92}
-            height={21}
-            alt="RowBeacon"
-            className="hidden h-auto w-[92px] min-[900px]:block"
-          />
-          <span className="sr-only min-[900px]:hidden">RowBeacon</span>
+          {compact ? (
+            <span className="text-base font-semibold">RowBeacon</span>
+          ) : (
+            <>
+              <img
+                src={`/logos/wordmark-${theme}.svg`}
+                width={92}
+                height={21}
+                alt="RowBeacon"
+                className="hidden h-auto w-[92px] min-[900px]:block"
+              />
+              <span className="sr-only min-[900px]:hidden">RowBeacon</span>
+            </>
+          )}
         </div>
         {workspace && (
           <>
@@ -153,6 +168,7 @@ export function ApplicationHeader({
             theme={theme}
             onToggleTheme={workspace.onToggleTheme}
             notice={workspace.notice}
+            profile={workspace.profile}
           />
         </>
       )}

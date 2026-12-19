@@ -29,3 +29,5 @@ pub(crate) async fn resolve_workspace(
         None => services.active_workspace_id().await,
     }
 }
+
+pub mod collaboration;

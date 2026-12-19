@@ -31,12 +31,16 @@ import type {
   WorkspaceTheme,
   WorkspaceThemePreference,
 } from "./useWorkspaceTheme";
+import type { HubAuthentication } from "../startup/useHubAuthentication";
 import { toWorkspaceState } from "./workspaceState";
 
 const ConnectionsPage = lazy(() => import("../connections/ConnectionsPage"));
 const VerificationPage = lazy(() => import("../verification/VerificationPage"));
 const InvestigationsPage = lazy(
   () => import("../investigations/InvestigationsPage"),
+);
+const CollaborationPage = lazy(
+  () => import("../collaboration/CollaborationPage"),
 );
 const AutomationPage = lazy(() => import("../automation/AutomationPage"));
 const AskDataPage = lazy(() => import("../ai/AskDataPage"));
@@ -61,6 +65,7 @@ const QueryLibrary = lazy(() =>
 );
 
 interface WorkspacePageProps {
+  auth: HubAuthentication;
   initial: WorkspaceData;
   theme: WorkspaceTheme;
   themePreference: WorkspaceThemePreference;
@@ -71,6 +76,7 @@ interface WorkspacePageProps {
 }
 
 export function WorkspacePage({
+  auth,
   initial,
   theme,
   themePreference,
@@ -83,6 +89,8 @@ export function WorkspacePage({
   const hash = useWorkspaceHash();
   const settings =
     route.path === "/settings" ? getSettingsSection(hash) : undefined;
+  const showGlobalAuthFeedback =
+    route.path !== "/collaboration" && settings?.id !== "account";
   const [data, setData] = useState(initial);
   const [drafts, setDrafts] = useState<QueryDraft[]>([]);
   const [requestedQuery, setRequestedQuery] = useState<OpenQuery>();
@@ -243,6 +251,9 @@ export function WorkspacePage({
       }}
     >
       <AppShell
+        account={auth.session?.user}
+        accountBusy={auth.busy}
+        onSignOut={auth.disconnect}
         route={route}
         workspace={workspace}
         theme={theme}
@@ -261,6 +272,12 @@ export function WorkspacePage({
           )
         }
       >
+        {showGlobalAuthFeedback && (auth.error || auth.notice) && (
+          <div className="mb-3 grid gap-2">
+            {auth.error && <Feedback message={auth.error} error />}
+            {auth.notice && <Feedback message={auth.notice} />}
+          </div>
+        )}
         {notice && (
           <div className="mb-3">
             <Feedback message={notice} error />
@@ -285,6 +302,7 @@ export function WorkspacePage({
           )}
           {route.path === "/data-explorer" && <DataExplorerPage />}
           {route.path === "/investigations" && <InvestigationsPage />}
+          {route.path === "/collaboration" && <CollaborationPage auth={auth} />}
           {route.path === "/automation" && (
             <AutomationPage key={data.workspace.id} />
           )}
@@ -331,6 +349,7 @@ export function WorkspacePage({
           )}
           {settings && (
             <SettingsPage
+              auth={auth}
               section={settings}
               preferences={preferences}
               history={data.queryHistory}
