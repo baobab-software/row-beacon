@@ -42,6 +42,10 @@ import { SqlInput } from "./SqlInput";
 
 type OutputTab = "Results" | "Messages" | "Explain";
 type RunResult = QueryOutput & { source: string };
+type RunningOperation = {
+  executionId: string;
+  supportsQueryCancellation: boolean;
+};
 type QueryTab = {
   id: number;
   sql: string;
@@ -75,7 +79,9 @@ export default function SqlEditorPage({
   const [active, setActive] = useState(1);
   const [tabPanel, setTabPanel] = useState<OutputTab>("Results");
   const [schemaChoice, setSchemaChoice] = useState({ key: "", name: "" });
-  const [operations, setOperations] = useState<Record<number, string>>({});
+  const [operations, setOperations] = useState<
+    Record<number, RunningOperation>
+  >({});
   const [pending, setPending] = useState<{
     input: QueryInput;
     tab: number;
@@ -242,7 +248,13 @@ export default function SqlEditorPage({
 
   async function execute(input: QueryInput, targetTab: number, source: string) {
     const { explain, executionId } = input;
-    setOperations((current) => ({ ...current, [targetTab]: executionId }));
+    const supportsQueryCancellation =
+      workspace.sessions.find((session) => session.connectionId === input.id)
+        ?.capabilities?.supportsQueryCancellation ?? false;
+    setOperations((current) => ({
+      ...current,
+      [targetTab]: { executionId, supportsQueryCancellation },
+    }));
     updateTab(targetTab, {
       message: "Running query…",
       error: false,
@@ -276,9 +288,9 @@ export default function SqlEditorPage({
   }
 
   async function stop() {
-    if (operation) {
+    if (operation?.supportsQueryCancellation) {
       try {
-        await databaseService.stop(operation);
+        await databaseService.stop(operation.executionId);
       } catch (failure) {
         updateTab(tab.id, {
           message: operationMessage(failure, "Could not stop the query."),
@@ -537,7 +549,7 @@ export default function SqlEditorPage({
             type="button"
             aria-label="Stop query"
             title="Stop query"
-            disabled={!operation || !capabilities?.supportsQueryCancellation}
+            disabled={!operation?.supportsQueryCancellation}
             onClick={() => void stop()}
             className={`grid size-9 cursor-pointer place-items-center rounded-lg border border-workspace-border hover:bg-workspace-elevated disabled:cursor-default disabled:opacity-35 ${controlFocus}`}
           >
