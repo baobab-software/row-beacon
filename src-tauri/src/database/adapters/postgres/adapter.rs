@@ -223,6 +223,151 @@ mod integration_tests {
     }
 
     #[tokio::test]
+    async fn captures_a_schema_only_graph_from_postgresql() {
+        use crate::database::schema_graph::{
+            RelationshipCardinality, RelationshipEnforcement, RelationshipOrigin,
+            SchemaGraphCapture, SchemaKeyKind,
+        };
+
+        let Some((config, password)) = target() else {
+            eprintln!("skipping: set ROWBEACON_POSTGRES_URL to run PostgreSQL tests");
+            return;
+        };
+        let mut config = local_config(config);
+        config.read_only = true;
+        let connection = PostgresAdapter.connect(&config, &password).await.unwrap();
+        assert!(connection.capabilities().supports_schema_graph);
+
+        let graph = connection
+            .schema_graph(&config.database, Some("investigation_demo"))
+            .await
+            .unwrap();
+        assert_eq!(graph.database, config.database);
+        assert_eq!(graph.schema.as_deref(), Some("investigation_demo"));
+        assert!(
+            graph
+                .tables
+                .iter()
+                .all(|table| table.object.schema == "investigation_demo")
+        );
+        let registrations = graph
+            .tables
+            .iter()
+            .find(|table| table.object.name == "registrations")
+            .unwrap();
+        assert!(
+            registrations
+                .keys
+                .iter()
+                .any(|key| key.kind == SchemaKeyKind::Unique && key.columns == ["email"])
+        );
+        assert!(
+            registrations
+                .columns
+                .iter()
+                .any(|column| column.name == "onboarding_completed_at"
+                    && column.data_type == "timestamp with time zone"
+                    && column.nullable)
+        );
+        let order_items = graph
+            .tables
+            .iter()
+            .find(|table| table.object.name == "order_items")
+            .unwrap();
+        assert!(
+            order_items
+                .keys
+                .iter()
+                .any(|key| key.kind == SchemaKeyKind::PrimaryKey
+                    && key.columns == ["order_id", "line_no"])
+        );
+        let composite = graph
+            .relationships
+            .iter()
+            .find(|edge| edge.source.name == "item_reviews" && edge.target == order_items.object)
+            .unwrap();
+        assert_eq!(composite.origin, RelationshipOrigin::Declared);
+        assert_eq!(composite.enforcement, RelationshipEnforcement::Configured);
+        assert_eq!(composite.cardinality, RelationshipCardinality::ExactlyOne);
+        assert!(
+            graph
+                .relationships
+                .iter()
+                .any(|edge| edge.source.name == "handoffs"
+                    && edge.cardinality == RelationshipCardinality::ZeroOrOne)
+        );
+        assert_eq!(
+            composite
+                .columns
+                .iter()
+                .map(|pair| (pair.source.as_str(), pair.target.as_str()))
+                .collect::<Vec<_>>(),
+            [("order_id", "order_id"), ("line_no", "line_no")]
+        );
+        assert_eq!(
+            graph
+                .relationships
+                .iter()
+                .filter(|edge| edge.source.name == "handoffs" && edge.source == edge.target)
+                .count(),
+            2
+        );
+        assert!(
+            graph
+                .relationships
+                .iter()
+                .any(|edge| edge.source == order_items.object
+                    && edge.target.schema == "public"
+                    && edge.target.name == "orders")
+        );
+
+        let public = connection
+            .schema_graph(&config.database, Some("public"))
+            .await
+            .unwrap();
+        assert!(
+            public
+                .relationships
+                .iter()
+                .any(|edge| edge.source == order_items.object && edge.target.name == "orders")
+        );
+        let full = connection
+            .schema_graph(&config.database, None)
+            .await
+            .unwrap();
+        assert!(
+            full.tables
+                .iter()
+                .any(|table| table.object.schema == "analytics")
+        );
+        assert!(
+            !full
+                .tables
+                .iter()
+                .any(|table| table.object.name == "customer_order_summary")
+        );
+
+        let capture = SchemaGraphCapture {
+            connection_id: "test-profile".to_owned(),
+            graph,
+        };
+        let payload = serde_json::to_value(capture).unwrap();
+        assert_eq!(payload["connectionId"], "test-profile");
+        assert!(payload["relationships"][0]["cardinality"].is_string());
+        let json = payload.to_string();
+        assert!(!json.contains("Synthetic order item"));
+        assert!(!json.contains("defaultValue"));
+        assert!(!json.contains("definition"));
+
+        let empty = connection
+            .schema_graph(&config.database, Some("erd_missing_schema"))
+            .await
+            .unwrap();
+        assert!(empty.tables.is_empty() && empty.relationships.is_empty());
+        connection.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn inspects_catalog_and_pages_with_server_filters() {
         use crate::database::metadata::{FilterOperator, FilterSpec, SortSpec, TableBrowseRequest};
         let Some((config, password)) = target() else {

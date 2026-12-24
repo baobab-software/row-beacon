@@ -13,6 +13,7 @@ use crate::database::query::{
     QueryRequest, QueryResult, QueryStatus, StatementResult, TransactionStatus, classify_sql,
     quote_identifier, validate_identifier,
 };
+use crate::database::schema_graph::SchemaGraph;
 use crate::database::values::{ColumnMeta, DbValue, MAX_RESULT_BYTES};
 use async_trait::async_trait;
 use futures_util::TryStreamExt;
@@ -2045,6 +2046,10 @@ impl DatabaseConnection for PostgresConnection {
         schema: Option<&str>,
     ) -> AppResult<Vec<ForeignKeyRelationship>> {
         metadata::list_relationships(self, database, schema).await
+    }
+
+    async fn schema_graph(&self, database: &str, schema: Option<&str>) -> AppResult<SchemaGraph> {
+        metadata::schema_graph(self, database, schema).await
     }
 
     async fn browse_table(&self, request: &TableBrowseRequest) -> AppResult<BrowseResult> {

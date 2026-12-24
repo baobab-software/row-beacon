@@ -9,3 +9,5 @@
 For local testing, start the bundled Compose fixture following the [development instructions](../README.md#development-checks). Use host `127.0.0.1`, port `5432` unless configured otherwise, and database, username and password `rowbeacon_test`. Choose **Disable TLS** for that fixture. Other databases and production credentials are independent of the fixture.
 
 Use **Query History** to reopen previous SQL without running it. History recording and retention are under **Settings → Query History**. Use **CSV** or **JSON** above a result grid to export the loaded data. A row selection limits the export to those rows. The column options determine whether hidden columns are included.
+
+Use the [ERD workspace](erd.md) to generate, inspect, save, and export PostgreSQL schema diagrams.

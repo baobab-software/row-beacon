@@ -42,6 +42,8 @@ import type {
   DatabaseObject,
   TableStructure,
 } from "../database/types";
+import { erdHref, routeParams } from "../erd/model";
+import { useWorkspaceHash } from "../workspace/navigation";
 import { TableInspector } from "./TableInspector";
 import {
   browsableObjectsInSchema,
@@ -68,6 +70,7 @@ function Preview({
   database,
   visible,
   initialFilters,
+  initialPanel = "data",
   openRelated,
 }: {
   object: DatabaseObject;
@@ -75,6 +78,7 @@ function Preview({
   database: string;
   visible: boolean;
   initialFilters?: RelationshipFilters;
+  initialPanel?: "data" | "structure";
   openRelated: (
     schema: string,
     table: string,
@@ -96,7 +100,7 @@ function Preview({
   const [sort, setSort] = useState({ column: "", descending: false });
   const [offsets, setOffsets] = useState([0]);
   const [version, setVersion] = useState(0);
-  const [panel, setPanel] = useState<"data" | "structure">("data");
+  const [panel, setPanel] = useState<"data" | "structure">(initialPanel);
   const [response, setResponse] = useState<{
     key: string;
     data?: BrowseResult;
@@ -498,8 +502,34 @@ function Preview({
 }
 
 export default function DataExplorerPage() {
-  const { profiles } = useDatabaseWorkspace();
-  const catalog = useCatalog(true, { relationsOnly: true });
+  const { profiles, activeId } = useDatabaseWorkspace();
+  const hash = useWorkspaceHash();
+  return (
+    <Explorer key={hash} profiles={profiles} activeId={activeId} hash={hash} />
+  );
+}
+
+function Explorer({
+  profiles,
+  activeId,
+  hash,
+}: {
+  profiles: ReturnType<typeof useDatabaseWorkspace>["profiles"];
+  activeId: string;
+  hash: string;
+}) {
+  const params = routeParams(hash);
+  const initialDatabase =
+    params.get("connection") === activeId
+      ? (params.get("database") ?? undefined)
+      : undefined;
+  const schema = params.get("schema");
+  const name = params.get("table");
+  const initialTable =
+    initialDatabase && schema && name
+      ? { schema, name, kind: params.get("kind") ?? "table" }
+      : undefined;
+  const catalog = useCatalog(true, { relationsOnly: true, initialDatabase });
   const [schemaChoice, setSchemaChoice] = useState({ scope: "", schema: "" });
   const [tabFilters, setTabFilters] = useState<
     Record<
@@ -510,8 +540,12 @@ export default function DataExplorerPage() {
       }
     >
   >({});
-  const [tabs, setTabs] = useState<DatabaseObject[]>([]);
-  const [tabsScope, setTabsScope] = useState("");
+  const [tabs, setTabs] = useState<DatabaseObject[]>(() =>
+    initialTable ? [initialTable] : [],
+  );
+  const [tabsScope, setTabsScope] = useState(() =>
+    initialTable ? JSON.stringify([activeId, initialDatabase]) : "",
+  );
   const [activeKey, setActiveKey] = useState("");
   const [search, setSearch] = useState("");
   const connectionInput = useRef<HTMLButtonElement>(null);
@@ -542,6 +576,11 @@ export default function DataExplorerPage() {
   const activeTabKey = activeTab ? tableTabKey(activeTab) : "";
   const connectionId = connection?.id;
   const database = catalog.database;
+  const erdTables = visibleTabs.filter(
+    ({ kind }) => kind === "table" || kind === "foreign_table",
+  );
+  const activeErdTable =
+    activeTab && erdTables.includes(activeTab) ? activeTab : undefined;
   const [openSchemas, setOpenSchemas] = useState<string[]>([]);
   const [searchAll, setSearchAll] = useState(false);
 
@@ -750,6 +789,44 @@ export default function DataExplorerPage() {
               >
                 <RefreshCw size={13} /> Refresh schema
               </button>
+              {connectionId && catalog.capabilities?.supportsSchemaGraph && (
+                <>
+                  <a
+                    className={secondaryButton}
+                    href={erdHref(connectionId, database, {
+                      mode: "schema",
+                      schema: selectedSchema,
+                      tables: [],
+                    })}
+                  >
+                    View schema ERD
+                  </a>
+                  {erdTables.length > 0 && (
+                    <a
+                      className={secondaryButton}
+                      href={erdHref(connectionId, database, {
+                        mode: "selected",
+                        schema: selectedSchema,
+                        tables: erdTables,
+                      })}
+                    >
+                      Diagram open tables
+                    </a>
+                  )}
+                  {activeErdTable && (
+                    <a
+                      className={secondaryButton}
+                      href={erdHref(connectionId, database, {
+                        mode: "related",
+                        schema: activeErdTable.schema,
+                        tables: [activeErdTable],
+                      })}
+                    >
+                      Diagram related tables
+                    </a>
+                  )}
+                </>
+              )}
               {found && !selectedSchema && !searchAll && (
                 <button
                   type="button"
@@ -1035,6 +1112,11 @@ export default function DataExplorerPage() {
                     key={tabFilters[key]?.version ?? 0}
                     object={tab}
                     initialFilters={tabFilters[key]?.filters}
+                    initialPanel={
+                      initialTable && key === tableTabKey(initialTable)
+                        ? "structure"
+                        : "data"
+                    }
                     openRelated={openRelated}
                     id={connectionId}
                     database={database}

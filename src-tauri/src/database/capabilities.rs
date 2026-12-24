@@ -13,6 +13,7 @@ pub struct EngineCapabilities {
     pub supports_read_only_sessions: bool,
     pub supports_transactions: bool,
     pub supports_query_explain: bool,
+    pub supports_schema_graph: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -38,6 +39,7 @@ pub fn capabilities(engine: Engine) -> EngineCapabilities {
             supports_read_only_sessions: true,
             supports_transactions: true,
             supports_query_explain: true,
+            supports_schema_graph: true,
         },
         Engine::Mysql | Engine::Mariadb => EngineCapabilities {
             supports_ssl: true,
@@ -48,6 +50,7 @@ pub fn capabilities(engine: Engine) -> EngineCapabilities {
             supports_read_only_sessions: true,
             supports_transactions: true,
             supports_query_explain: true,
+            supports_schema_graph: false,
         },
         Engine::Sqlite => EngineCapabilities {
             supports_ssl: false,
@@ -58,6 +61,7 @@ pub fn capabilities(engine: Engine) -> EngineCapabilities {
             supports_read_only_sessions: false,
             supports_transactions: true,
             supports_query_explain: true,
+            supports_schema_graph: false,
         },
         Engine::Sqlserver => EngineCapabilities {
             supports_ssl: true,
@@ -68,6 +72,7 @@ pub fn capabilities(engine: Engine) -> EngineCapabilities {
             supports_read_only_sessions: false,
             supports_transactions: true,
             supports_query_explain: false,
+            supports_schema_graph: false,
         },
     }
 }
