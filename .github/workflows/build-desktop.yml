@@ -84,11 +84,15 @@ jobs:
             LICENSE
 
   postgres-integration:
-    name: PostgreSQL 16 integration
+    name: PostgreSQL ${{ matrix.postgres }} integration
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: [16, 17, 18]
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:${{ matrix.postgres }}-alpine
         env:
           POSTGRES_DB: rowbeacon_test
           POSTGRES_USER: rowbeacon_test
@@ -113,6 +117,33 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libssl-dev build-essential postgresql-client
       - run: psql "$ROWBEACON_POSTGRES_URL" -v ON_ERROR_STOP=1 -f tests/postgres/init.sql
+      - name: Enable verified TLS on the PostgreSQL fixture
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          test_tls_dir="$(mktemp -d)"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -addext subjectAltName=DNS:localhost \
+            -keyout "$test_tls_dir/server.key" -out "$test_tls_dir/server.crt"
+          docker cp "$test_tls_dir/server.key" "$POSTGRES_CONTAINER:/tmp/server.key"
+          docker cp "$test_tls_dir/server.crt" "$POSTGRES_CONTAINER:/tmp/server.crt"
+          docker exec -u root "$POSTGRES_CONTAINER" sh -c 'chown postgres:postgres /tmp/server.key && chmod 600 /tmp/server.key'
+          psql "$ROWBEACON_POSTGRES_URL" -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET ssl_cert_file = '/tmp/server.crt'" \
+            -c "ALTER SYSTEM SET ssl_key_file = '/tmp/server.key'" \
+            -c "ALTER SYSTEM SET ssl = on" -c "SELECT pg_reload_conf()"
+          test_tls_url='postgresql://rowbeacon_test:rowbeacon_test@localhost:5432/rowbeacon_test?sslmode=verify-full'
+          export PGSSLROOTCERT="$test_tls_dir/server.crt"
+          for attempt in 1 2 3 4 5; do
+            if psql "$test_tls_url" -v ON_ERROR_STOP=1 -c 'SELECT 1'; then
+              break
+            fi
+            if [ "$attempt" = 5 ]; then
+              exit 1
+            fi
+            sleep 1
+          done
+          printf '%s\n' "PGSSLROOTCERT=$test_tls_dir/server.crt" "ROWBEACON_POSTGRES_TLS_URL=$test_tls_url" >> "$GITHUB_ENV"
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml

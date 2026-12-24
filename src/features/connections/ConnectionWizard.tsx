@@ -17,11 +17,9 @@ import {
   WorkspaceDialog,
   WorkspaceSelect,
 } from "../../components/ui/WorkspaceControls";
-import type { WizardRequest } from "../database/context";
+import { useDatabaseWorkspace, type WizardRequest } from "../database/context";
 import {
   emptyConfig,
-  engineAvailable,
-  engineOptions,
   engines,
   environmentOptions,
   environments,
@@ -73,7 +71,15 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState<"test" | "save" | null>(null);
+  const { engines: definitions } = useDatabaseWorkspace();
   const config = input.config;
+  const definition = definitions.find(({ id }) => id === config.engine);
+  const canContinue =
+    url !== undefined
+      ? definitions.some(
+          ({ capabilities }) => capabilities.supportsConnectionUrl,
+        )
+      : Boolean(definition?.available);
   const engine = engines[config.engine];
   const sqlite = config.engine === "sqlite";
   const title = request.mode === "edit" ? "Edit Connection" : "New Connection";
@@ -128,7 +134,7 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
   }
 
   async function test() {
-    if (pending) return;
+    if (pending || !definition?.available) return;
     setPending("test");
     setError("");
     setNotice("");
@@ -156,7 +162,7 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
   }
 
   async function save(connect: boolean) {
-    if (pending) return;
+    if (pending || !definition?.available) return;
     if (!input.name.trim()) {
       setError("Enter a name for this connection.");
       return;
@@ -175,6 +181,7 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (!canContinue) return;
     if (url !== undefined) {
       try {
         setInput(await importConnectionUrl(url));
@@ -261,8 +268,7 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                 Choose a database engine
               </legend>
               <div className="grid gap-2 sm:grid-cols-2">
-                {engineOptions.map((key) => {
-                  const available = engineAvailable(key);
+                {definitions.map(({ id: key, available, label }) => {
                   return (
                     <label
                       key={key}
@@ -284,9 +290,7 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                             alt=""
                             className="size-5 shrink-0 object-contain"
                           />
-                          <span className="min-w-0 break-words">
-                            {engines[key].label}
-                          </span>
+                          <span className="min-w-0 break-words">{label}</span>
                         </span>
                         {!available && (
                           <span className="text-[11px] text-workspace-muted">
@@ -298,10 +302,6 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                   );
                 })}
               </div>
-              <p className="mt-3 text-xs text-workspace-secondary">
-                PostgreSQL has a verified adapter in this release. Other engines
-                are visible for planning but cannot be connected yet.
-              </p>
             </fieldset>
           ) : step === 1 ? (
             sqlite ? (
@@ -399,27 +399,29 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                     />
                   </Field>
                 </div>
-                <Field label="TLS / SSL">
-                  <WorkspaceSelect
-                    value={config.sslMode}
-                    onChange={(event) =>
-                      updateConfig({ sslMode: event.target.value as SslMode })
-                    }
-                  >
-                    <option value="verify-full">
-                      Verify certificate and hostname (recommended)
-                    </option>
-                    <option value="verify-ca">
-                      Verify certificate authority only
-                    </option>
-                    <option value="require">
-                      Require encryption without verification
-                    </option>
-                    <option value="prefer">Prefer encryption</option>
-                    <option value="disable">Disable TLS</option>
-                  </WorkspaceSelect>
-                </Field>
-                {config.engine === "postgresql" && (
+                {definition?.capabilities.supportsSsl && (
+                  <Field label="TLS / SSL">
+                    <WorkspaceSelect
+                      value={config.sslMode}
+                      onChange={(event) =>
+                        updateConfig({ sslMode: event.target.value as SslMode })
+                      }
+                    >
+                      <option value="verify-full">
+                        Verify certificate and hostname (recommended)
+                      </option>
+                      <option value="verify-ca">
+                        Verify certificate authority only
+                      </option>
+                      <option value="require">
+                        Require encryption without verification
+                      </option>
+                      <option value="prefer">Prefer encryption</option>
+                      <option value="disable">Disable TLS</option>
+                    </WorkspaceSelect>
+                  </Field>
+                )}
+                {definition?.available && (
                   <div className="grid grid-cols-2 gap-3">
                     <Field label="Connection timeout (seconds)">
                       <input
@@ -466,7 +468,10 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                     checked={
                       config.readOnly || input.environment === "production"
                     }
-                    disabled={input.environment === "production"}
+                    disabled={
+                      input.environment === "production" ||
+                      !definition?.capabilities.supportsReadOnlySessions
+                    }
                     onChange={(event) =>
                       updateConfig({ readOnly: event.target.checked })
                     }
@@ -617,7 +622,9 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
             {step === 3 && (
               <button
                 type="button"
-                disabled={pending !== null || !input.name.trim()}
+                disabled={
+                  !canContinue || pending !== null || !input.name.trim()
+                }
                 onClick={() => void save(true)}
                 className={`disabled:opacity-50 ${secondaryButton}`}
               >
@@ -626,7 +633,7 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
             )}
             <button
               type="submit"
-              disabled={pending !== null}
+              disabled={!canContinue || pending !== null}
               className={primaryButton}
             >
               {step === 3 ? (

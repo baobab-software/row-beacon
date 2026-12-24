@@ -1,7 +1,7 @@
 use super::{connection::PostgresConnection, errors, values::decode_row};
 use crate::core::errors::{AppError, AppResult, ErrorCode};
 use crate::database::schema_graph::*;
-use crate::database::{metadata::*, model::Engine, query::quote_identifier, values::*};
+use crate::database::{metadata::*, model::Engine, query::SqlDialect, values::*};
 use futures_util::TryStreamExt;
 use sqlx::{Column, Executor, Postgres, QueryBuilder, Row, TypeInfo, postgres::PgRow};
 use std::{
@@ -69,7 +69,7 @@ pub(super) async fn list_objects(
                 detail: row.get("detail"),
                 comment: row.get("comment"),
             };
-            object.id = object.reference().stable_id();
+            object.id = object.reference(Engine::Postgresql).stable_id();
             if let Some(detail) = &object.detail {
                 object.id.push('/');
                 object.id.push_str(
@@ -518,8 +518,8 @@ pub(super) async fn browse_table(
     request: &TableBrowseRequest,
 ) -> AppResult<BrowseResult> {
     let started = Instant::now();
-    let schema = quote_identifier(&request.schema)?;
-    let table = quote_identifier(&request.table)?;
+    let schema = SqlDialect::Postgresql.quote_identifier(&request.schema)?;
+    let table = SqlDialect::Postgresql.quote_identifier(&request.table)?;
     let offset = request.offset.unwrap_or_default();
     let limit = request
         .limit
@@ -560,7 +560,7 @@ pub(super) async fn browse_table(
 
     for (index, filter) in request.filters.iter().enumerate() {
         let field = attribute(&filter.column)?;
-        let column = quote_identifier(&field.name)?;
+        let column = SqlDialect::Postgresql.quote_identifier(&field.name)?;
         query
             .push(if index == 0 { " WHERE " } else { " AND " })
             .push(column);
@@ -620,7 +620,7 @@ pub(super) async fn browse_table(
     }
     let mut order = Vec::new();
     for sort in &request.sort {
-        let column = quote_identifier(&attribute(&sort.column)?.name)?;
+        let column = SqlDialect::Postgresql.quote_identifier(&attribute(&sort.column)?.name)?;
         let direction = if sort.descending { "DESC" } else { "ASC" };
         let nulls = match sort.nulls_first {
             Some(true) => " NULLS FIRST",
@@ -637,7 +637,7 @@ pub(super) async fn browse_table(
         .bind(&request.schema).bind(&request.table).fetch_all(&mut *db).await.map_err(errors::query)?;
     for key in stable_keys {
         if !request.sort.iter().any(|sort| sort.column == key) {
-            order.push(quote_identifier(&key)?);
+            order.push(SqlDialect::Postgresql.quote_identifier(&key)?);
         }
     }
     if !order.is_empty() {

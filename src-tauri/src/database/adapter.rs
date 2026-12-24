@@ -4,7 +4,7 @@ use crate::database::metadata::{
     BrowseResult, ForeignKeyRelationship, ObjectSummary, TableBrowseRequest, TableStructure,
 };
 use crate::database::model::{ConnectionConfig, Engine, ServerInfo};
-use crate::database::query::{QueryRequest, QueryResult, TransactionStatus};
+use crate::database::query::{QueryRequest, QueryResult, SqlDialect, TransactionStatus};
 use crate::database::schema_graph::SchemaGraph;
 use async_trait::async_trait;
 use serde::Serialize;
@@ -47,6 +47,7 @@ impl TestConnectionResult {
 pub trait DatabaseConnection: Send + Sync {
     fn server_info(&self) -> &ServerInfo;
     fn capabilities(&self) -> EngineCapabilities;
+    fn dialect(&self) -> SqlDialect;
 
     async fn ping(&self) -> AppResult<()>;
     async fn close(&self) -> AppResult<()>;
@@ -120,10 +121,10 @@ pub trait DatabaseConnection: Send + Sync {
 }
 
 #[async_trait]
-#[allow(dead_code)]
 pub trait DatabaseAdapter: Send + Sync {
     fn engine(&self) -> Engine;
     fn capabilities(&self) -> EngineCapabilities;
+    fn dialect(&self) -> SqlDialect;
     /// Engine-specific configuration checks. Shared checks live in the
     /// connection validation layer.
     fn validate(&self, config: &ConnectionConfig) -> AppResult<()>;

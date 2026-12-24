@@ -1,4 +1,5 @@
 use crate::core::errors::{AppError, AppResult};
+use crate::database::query::SqlDialect;
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
@@ -210,25 +211,25 @@ impl Task {
     pub fn instruction(self) -> &'static str {
         match self {
             Self::Schema => {
-                "Explain the supplied PostgreSQL schema, tables, columns, or foreign keys. Ask for schema metadata if it is missing. Do not guess relationships or produce SQL."
+                "Explain the supplied database schema, tables, columns, or foreign keys. Ask for schema metadata if it is missing. Do not guess relationships or produce SQL."
             }
             Self::Ask | Self::Sql => {
-                "Generate one PostgreSQL SELECT answering the question. Ask for clarification if the question or supplied schema is insufficient."
+                "Generate one SELECT answering the question. Ask for clarification if the question or supplied schema is insufficient."
             }
             Self::Explain => {
                 "Explain the supplied SQL in plain language, including any assumptions or edge cases."
             }
             Self::Correct => {
-                "Explain the SQL error and propose one corrected PostgreSQL SELECT. Ask for clarification when context is missing."
+                "Explain the SQL error and propose one corrected SELECT. Ask for clarification when context is missing."
             }
             Self::Visualization => {
                 "Suggest a visualization with chart type, fields, axes and aggregation. Do not invent or calculate unseen values."
             }
             Self::Investigation => {
-                "Suggest investigation steps and clearly distinguish hypotheses from observations. If useful, propose one PostgreSQL SELECT."
+                "Suggest investigation steps and clearly distinguish hypotheses from observations. If useful, propose one SELECT."
             }
             Self::Verification => {
-                "Suggest a verification rule with its purpose, assertion, expected condition and assumptions. If useful, propose one PostgreSQL SELECT."
+                "Suggest a verification rule with its purpose, assertion, expected condition and assumptions. If useful, propose one SELECT."
             }
             Self::Report => {
                 "Draft a report grounded in the supplied evidence. Cite only supplied evidence IDs, distinguish findings from gaps, and mark the output as a draft."
@@ -266,7 +267,7 @@ impl Answer {
         })
     }
 
-    pub fn parse(task: Task, output: String) -> AppResult<Self> {
+    pub fn parse(task: Task, dialect: SqlDialect, output: String) -> AppResult<Self> {
         if task == Task::Text {
             if output.trim().is_empty() {
                 return Err(super::invalid_response());
@@ -293,7 +294,7 @@ impl Answer {
                 ) =>
             {
                 if answer.sql.len() > 16_000
-                    || !crate::database::query::is_investigation_query(&answer.sql)
+                    || !crate::database::query::is_investigation_query(dialect, &answer.sql)
                 {
                     return Err(AppError::validation(
                         "The model proposed SQL outside the permitted read-only SELECT policy.",

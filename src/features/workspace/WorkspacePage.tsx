@@ -240,9 +240,11 @@ export function WorkspacePage({
     <DatabaseContext.Provider
       value={{
         profiles: data.connections,
-        engines: data.engines,
         workspace: data.workspace,
         sessions: data.activeSessions,
+        engines: data.engines,
+        engineCapabilities: (engine) =>
+          data.engines.find(({ id }) => id === engine)?.capabilities,
         activeId,
         selectConnection,
         openQuery,

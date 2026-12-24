@@ -4,14 +4,14 @@ use super::metadata;
 use super::values::decode_row;
 use crate::core::errors::{AppError, AppResult, ErrorCode};
 use crate::database::adapter::DatabaseConnection;
-use crate::database::capabilities::{self, EngineCapabilities};
+use crate::database::capabilities::EngineCapabilities;
 use crate::database::metadata::{
     BrowseResult, ForeignKeyRelationship, ObjectSummary, TableBrowseRequest, TableStructure,
 };
-use crate::database::model::{ConnectionConfig, Engine, ServerInfo};
+use crate::database::model::{ConnectionConfig, ServerInfo};
 use crate::database::query::{
-    QueryRequest, QueryResult, QueryStatus, StatementResult, TransactionStatus, classify_sql,
-    quote_identifier, validate_identifier,
+    QueryRequest, QueryResult, QueryStatus, SqlDialect, StatementResult, TransactionStatus,
+    classify_sql, validate_identifier,
 };
 use crate::database::schema_graph::SchemaGraph;
 use crate::database::values::{ColumnMeta, DbValue, MAX_RESULT_BYTES};
@@ -256,7 +256,7 @@ impl PostgresConnection {
             .await
             .map_err(errors::query)?;
         if let Some(schema) = schema.filter(|value| !value.is_empty()) {
-            let quoted = quote_identifier(schema)?;
+            let quoted = SqlDialect::Postgresql.quote_identifier(schema)?;
             sqlx::query("SELECT set_config('search_path', $1, $2)")
                 .bind(quoted)
                 .bind(local)
@@ -271,7 +271,7 @@ impl PostgresConnection {
         if !self.config.read_only {
             return Ok(());
         }
-        if !crate::database::query::is_read_only_statement(sql) {
+        if !crate::database::query::is_read_only_statement(SqlDialect::Postgresql, sql) {
             return Err(AppError::new(
                 ErrorCode::ReadOnlyConnection,
                 "This connection accepts one read-only statement per run.",
@@ -413,7 +413,7 @@ impl PostgresConnection {
         let entry = self
             .register_execution(&request.execution_id, pid, database)
             .await?;
-        let commands: Vec<String> = classify_sql(Engine::Postgresql, sql)
+        let commands: Vec<String> = classify_sql(SqlDialect::Postgresql, sql)
             .statements
             .into_iter()
             .map(|statement| statement.keyword)
@@ -473,7 +473,11 @@ async fn lock_verification_table(
     schema: &str,
     table: &str,
 ) -> AppResult<sqlx::postgres::types::Oid> {
-    let qualified = format!("{}.{}", quote_identifier(schema)?, quote_identifier(table)?);
+    let qualified = format!(
+        "{}.{}",
+        SqlDialect::Postgresql.quote_identifier(schema)?,
+        SqlDialect::Postgresql.quote_identifier(table)?
+    );
     sqlx::query(&format!("LOCK TABLE ONLY {qualified} IN ACCESS SHARE MODE"))
         .execute(&mut *db)
         .await
@@ -557,11 +561,11 @@ async fn anomaly_threshold(
     }
     let source = format!(
         "{}.{}",
-        quote_identifier(&spec.schema)?,
-        quote_identifier(&spec.table)?
+        SqlDialect::Postgresql.quote_identifier(&spec.schema)?,
+        SqlDialect::Postgresql.quote_identifier(&spec.table)?
     );
-    let key = quote_identifier(key)?;
-    let column = quote_identifier(column)?;
+    let key = SqlDialect::Postgresql.quote_identifier(key)?;
+    let column = SqlDialect::Postgresql.quote_identifier(column)?;
     let operator_sql = match operator {
         ThresholdOperator::GreaterThan => ">",
         ThresholdOperator::LessThan => "<",
@@ -675,8 +679,8 @@ async fn anomaly_row_count(
     };
     let source = format!(
         "{}.{}",
-        quote_identifier(&spec.schema)?,
-        quote_identifier(&spec.table)?
+        SqlDialect::Postgresql.quote_identifier(&spec.schema)?,
+        SqlDialect::Postgresql.quote_identifier(&spec.table)?
     );
     let count: i64 = sqlx::query_scalar(&format!("SELECT pg_catalog.count(*) FROM ONLY {source}"))
         .fetch_one(&mut **tx)
@@ -781,11 +785,11 @@ async fn anomaly_outlier(
     }
     let source = format!(
         "{}.{}",
-        quote_identifier(&spec.schema)?,
-        quote_identifier(&spec.table)?
+        SqlDialect::Postgresql.quote_identifier(&spec.schema)?,
+        SqlDialect::Postgresql.quote_identifier(&spec.table)?
     );
-    let key = quote_identifier(key)?;
-    let column = quote_identifier(column)?;
+    let key = SqlDialect::Postgresql.quote_identifier(key)?;
+    let column = SqlDialect::Postgresql.quote_identifier(column)?;
     let valid_bounds = "b.spread > 0 AND b.spread < 'Infinity'::pg_catalog.numeric
         AND b.low > '-Infinity'::pg_catalog.numeric AND b.low < 'Infinity'::pg_catalog.numeric
         AND b.high > '-Infinity'::pg_catalog.numeric AND b.high < 'Infinity'::pg_catalog.numeric";
@@ -1038,11 +1042,11 @@ async fn anomaly_status_distribution(
     }
     let source = format!(
         "{}.{}",
-        quote_identifier(&spec.schema)?,
-        quote_identifier(&spec.table)?
+        SqlDialect::Postgresql.quote_identifier(&spec.schema)?,
+        SqlDialect::Postgresql.quote_identifier(&spec.table)?
     );
-    let key = quote_identifier(key)?;
-    let column = quote_identifier(column)?;
+    let key = SqlDialect::Postgresql.quote_identifier(key)?;
+    let column = SqlDialect::Postgresql.quote_identifier(column)?;
     let sql = format!(
         "WITH grouped AS MATERIALIZED (
             SELECT s.{column}::pg_catalog.text COLLATE pg_catalog.\"C\" AS value,
@@ -1219,7 +1223,11 @@ impl DatabaseConnection for PostgresConnection {
     }
 
     fn capabilities(&self) -> EngineCapabilities {
-        capabilities::capabilities(Engine::Postgresql)
+        super::adapter::CAPABILITIES
+    }
+
+    fn dialect(&self) -> SqlDialect {
+        SqlDialect::Postgresql
     }
 
     async fn ping(&self) -> AppResult<()> {
@@ -1270,12 +1278,12 @@ impl DatabaseConnection for PostgresConnection {
             ));
         }
         let sql = if request.explain {
-            crate::database::query::explain_sql(Engine::Postgresql, &request.sql)?
+            crate::database::query::explain_sql(SqlDialect::Postgresql, &request.sql)?
         } else {
             request.sql.clone()
         };
         self.enforce_read_only(&sql)?;
-        let classification = classify_sql(Engine::Postgresql, &sql);
+        let classification = classify_sql(SqlDialect::Postgresql, &sql);
         if classification.statements.len() > 100 {
             return Err(AppError::validation(
                 "Run up to 100 SQL statements at a time.",
@@ -1403,7 +1411,7 @@ impl DatabaseConnection for PostgresConnection {
         for column in &spec.columns {
             column_types.push(verification_column(&mut tx, table, column, false).await?);
         }
-        let key = quote_identifier(&spec.key_column)?;
+        let key = SqlDialect::Postgresql.quote_identifier(&spec.key_column)?;
         // Numeric keys match by value, so 1.0 and 1.00 are the same record.
         let key_value = if key_type == "numeric" {
             format!("left(pg_catalog.trim_scale({key})::pg_catalog.text,1025)")
@@ -1415,15 +1423,17 @@ impl DatabaseConnection for PostgresConnection {
             spec.columns
                 .iter()
                 .map(|column| {
-                    quote_identifier(column).map(|column| format!("left({column}::text,1025)"))
+                    SqlDialect::Postgresql
+                        .quote_identifier(column)
+                        .map(|column| format!("left({column}::text,1025)"))
                 })
                 .collect::<AppResult<Vec<_>>>()?,
         );
         let values = values.join(",");
         let source = format!(
             "{}.{}",
-            quote_identifier(&spec.schema)?,
-            quote_identifier(&spec.table)?
+            SqlDialect::Postgresql.quote_identifier(&spec.schema)?,
+            SqlDialect::Postgresql.quote_identifier(&spec.table)?
         );
         let key_filter = if spec.key_filter.is_some() {
             format!(" WHERE {key} = $1::pg_catalog.text::pg_catalog.{key_type}")
@@ -1486,7 +1496,7 @@ impl DatabaseConnection for PostgresConnection {
                 "Verification cancelled.",
             ));
         }
-        let plan = verification::plan(config)?;
+        let plan = verification::plan(self.dialect(), config)?;
         let deadline = tokio::time::Instant::now()
             + Duration::from_millis(u64::from(verification::TIMEOUT_MS) + 1000);
         let setup_timeout = |_| AppError::new(ErrorCode::QueryTimeout, "Verification timed out.");
@@ -1617,7 +1627,7 @@ impl DatabaseConnection for PostgresConnection {
             for column in &spec.columns {
                 column_types.push(verification_column(&mut tx, table, column, false).await?);
             }
-            let key = quote_identifier(&spec.key_column)?;
+            let key = SqlDialect::Postgresql.quote_identifier(&spec.key_column)?;
             // Numeric keys match by value, so 1.0 and 1.00 are the same record.
             let key_value = if key_type == "numeric" {
                 format!("left(pg_catalog.trim_scale({key})::pg_catalog.text,1025)")
@@ -1629,15 +1639,17 @@ impl DatabaseConnection for PostgresConnection {
                 spec.columns
                     .iter()
                     .map(|column| {
-                        quote_identifier(column).map(|column| format!("left({column}::text,1025)"))
+                        SqlDialect::Postgresql
+                            .quote_identifier(column)
+                            .map(|column| format!("left({column}::text,1025)"))
                     })
                     .collect::<AppResult<Vec<_>>>()?,
             );
             let values = values.join(",");
             let source = format!(
                 "{}.{}",
-                quote_identifier(&spec.schema)?,
-                quote_identifier(&spec.table)?
+                SqlDialect::Postgresql.quote_identifier(&spec.schema)?,
+                SqlDialect::Postgresql.quote_identifier(&spec.table)?
             );
             let key_filter = if spec.key_filter.is_some() {
                 format!(" WHERE {key} = $1::pg_catalog.text::pg_catalog.{key_type}")
@@ -1812,7 +1824,7 @@ impl DatabaseConnection for PostgresConnection {
         request.validate()?;
         if !self.config.read_only
             || request.explain
-            || !crate::database::query::is_investigation_query(&request.sql)
+            || !crate::database::query::is_investigation_query(self.dialect(), &request.sql)
         {
             return Err(AppError::new(
                 ErrorCode::ReadOnlyConnection,

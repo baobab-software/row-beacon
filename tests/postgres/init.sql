@@ -2,6 +2,7 @@
 -- Never run this against a database that holds real data.
 -- All names, emails and references are synthetic.
 
+CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA public;
 CREATE SCHEMA IF NOT EXISTS analytics;
 
 CREATE TABLE IF NOT EXISTS public.customers (

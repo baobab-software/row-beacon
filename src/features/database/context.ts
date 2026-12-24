@@ -1,6 +1,8 @@
 import { createContext, useContext } from "react";
 import type {
   ConnectionProfile,
+  Engine,
+  EngineCapabilities,
   EngineDefinition,
   SessionInfo,
   Workspace,
@@ -12,9 +14,10 @@ export type WizardRequest =
 
 interface DatabaseWorkspace {
   profiles: ConnectionProfile[];
-  engines: EngineDefinition[];
   workspace: Workspace;
   sessions: SessionInfo[];
+  engines: EngineDefinition[];
+  engineCapabilities: (engine: Engine) => EngineCapabilities | undefined;
   activeId: string;
   selectConnection: (id: string) => void;
   showWizard: (request: WizardRequest) => void;

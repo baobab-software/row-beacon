@@ -1,9 +1,35 @@
 use crate::core::errors::{AppError, AppResult};
-use crate::database::model::Engine;
 use crate::database::values::{ColumnMeta, DbValue};
 use serde::{Deserialize, Serialize};
-use sqlparser::dialect::PostgreSqlDialect;
+use sqlparser::dialect::{Dialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SqlDialect {
+    Postgresql,
+}
+
+impl SqlDialect {
+    fn parser(self) -> &'static dyn Dialect {
+        match self {
+            Self::Postgresql => &PostgreSqlDialect {},
+        }
+    }
+
+    pub fn restricted_search_schema(self) -> &'static str {
+        match self {
+            Self::Postgresql => "pg_catalog",
+        }
+    }
+
+    pub fn quote_identifier(self, name: &str) -> AppResult<String> {
+        validate_identifier(name, "identifier")?;
+        match self {
+            Self::Postgresql => Ok(format!("\"{}\"", name.replace('"', "\"\""))),
+        }
+    }
+}
 
 pub const MAX_SQL_BYTES: usize = 1024 * 1024;
 pub const MIN_QUERY_TIMEOUT_MS: u32 = 1_000;
@@ -191,11 +217,6 @@ pub fn validate_identifier(value: &str, label: &str) -> AppResult<()> {
     Ok(())
 }
 
-pub fn quote_identifier(name: &str) -> AppResult<String> {
-    validate_identifier(name, "identifier")?;
-    Ok(format!("\"{}\"", name.replace('"', "\"\"")))
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatementCategory {
@@ -255,11 +276,8 @@ const DESTRUCTIVE_KEYWORDS: &[&str] = &[
 /// back to a quote-aware first-keyword scan when the parser rejects syntax.
 /// Classification is for UX and read-only pre-checks; the database enforces
 /// read-only mode and permissions.
-pub fn classify_sql(engine: Engine, sql: &str) -> SqlClassification {
-    let parsed_statements = match engine {
-        Engine::Postgresql => Parser::parse_sql(&PostgreSqlDialect {}, sql).ok(),
-        _ => None,
-    };
+pub fn classify_sql(dialect: SqlDialect, sql: &str) -> SqlClassification {
+    let parsed_statements = Parser::parse_sql(dialect.parser(), sql).ok();
     let (texts, parsed) = match parsed_statements {
         Some(statements) if !statements.is_empty() => (
             statements
@@ -289,15 +307,15 @@ pub fn classify_sql(engine: Engine, sql: &str) -> SqlClassification {
     }
 }
 
-pub fn is_read_only_statement(sql: &str) -> bool {
+pub fn is_read_only_statement(dialect: SqlDialect, sql: &str) -> bool {
     use sqlparser::ast::Statement;
     matches!(
-        Parser::parse_sql(&PostgreSqlDialect {}, sql).as_deref(),
+        Parser::parse_sql(dialect.parser(), sql).as_deref(),
         Ok([Statement::Query(_) | Statement::ShowVariable { .. } | Statement::Explain { .. }])
     )
 }
 
-pub fn is_unconfirmed_read(sql: &str) -> bool {
+pub fn is_unconfirmed_read(dialect: SqlDialect, sql: &str) -> bool {
     use sqlparser::ast::{SetExpr, Statement};
     fn read_body(body: &SetExpr) -> bool {
         match body {
@@ -310,7 +328,7 @@ pub fn is_unconfirmed_read(sql: &str) -> bool {
             _ => false,
         }
     }
-    match Parser::parse_sql(&PostgreSqlDialect {}, sql).as_deref() {
+    match Parser::parse_sql(dialect.parser(), sql).as_deref() {
         Ok([Statement::Query(query)]) => {
             query.with.is_none() && query.locks.is_empty() && read_body(&query.body)
         }
@@ -321,20 +339,20 @@ pub fn is_unconfirmed_read(sql: &str) -> bool {
 
 /// Gate investigation input before the independent PostgreSQL read-only transaction.
 /// PostgreSQL role grants still control side effects through server objects.
-pub fn is_investigation_query(sql: &str) -> bool {
+pub fn is_investigation_query(dialect: SqlDialect, sql: &str) -> bool {
     use sqlparser::{
         ast::Statement,
         tokenizer::{Token, Tokenizer, Whitespace},
     };
-    if !is_unconfirmed_read(sql)
+    if !is_unconfirmed_read(dialect, sql)
         || !matches!(
-            Parser::parse_sql(&PostgreSqlDialect {}, sql).as_deref(),
+            Parser::parse_sql(dialect.parser(), sql).as_deref(),
             Ok([Statement::Query(_)])
         )
     {
         return false;
     }
-    let Ok(tokens) = Tokenizer::new(&PostgreSqlDialect {}, sql).tokenize() else {
+    let Ok(tokens) = Tokenizer::new(dialect.parser(), sql).tokenize() else {
         return false;
     };
     let tokens = tokens
@@ -563,7 +581,7 @@ pub fn split_statements(sql: &str) -> Vec<String> {
 
 /// Build an EXPLAIN statement for engines that support it. Only one statement
 /// is accepted, and only statements that can be explained.
-pub fn explain_sql(engine: Engine, sql: &str) -> AppResult<String> {
+pub fn explain_sql(dialect: SqlDialect, sql: &str) -> AppResult<String> {
     let statements = split_statements(sql);
     if statements.len() != 1 {
         return Err(AppError::validation(
@@ -580,12 +598,8 @@ pub fn explain_sql(engine: Engine, sql: &str) -> AppResult<String> {
             "Explain accepts a SELECT, WITH, or data modification statement.",
         ));
     }
-    match engine {
-        Engine::Postgresql | Engine::Mysql | Engine::Mariadb => Ok(format!("EXPLAIN {statement}")),
-        Engine::Sqlite => Ok(format!("EXPLAIN QUERY PLAN {statement}")),
-        Engine::Sqlserver => Err(AppError::validation(
-            "Explain is unavailable for Microsoft SQL Server.",
-        )),
+    match dialect {
+        SqlDialect::Postgresql => Ok(format!("EXPLAIN {statement}")),
     }
 }
 
@@ -595,19 +609,19 @@ mod tests {
 
     #[test]
     fn classifies_reads_writes_and_destructive_statements() {
-        let select = classify_sql(Engine::Postgresql, "SELECT * FROM customers");
+        let select = classify_sql(SqlDialect::Postgresql, "SELECT * FROM customers");
         assert_eq!(select.statements[0].category, StatementCategory::Read);
         assert!(!select.mutating);
         assert!(select.parsed);
 
-        let delete = classify_sql(Engine::Postgresql, "DELETE FROM orders WHERE id = $1");
+        let delete = classify_sql(SqlDialect::Postgresql, "DELETE FROM orders WHERE id = $1");
         assert_eq!(delete.statements[0].category, StatementCategory::Write);
         assert!(delete.mutating);
         assert!(delete.destructive);
         assert!(delete.requires_confirmation);
 
         let multi = classify_sql(
-            Engine::Postgresql,
+            SqlDialect::Postgresql,
             "SELECT 1; -- comment;\nUPDATE orders SET status = 'paid' WHERE id = 1;",
         );
         assert!(multi.multiple);
@@ -627,7 +641,7 @@ mod tests {
     #[test]
     fn reason_about_non_parser_syntax_without_blocking_execution() {
         let classification = classify_sql(
-            Engine::Postgresql,
+            SqlDialect::Postgresql,
             "DO $$ BEGIN INSERT INTO audit_log VALUES (1); END $$;",
         );
         assert_eq!(
@@ -666,20 +680,26 @@ mod tests {
     #[test]
     fn explain_only_accepts_explainable_single_statements() {
         assert_eq!(
-            explain_sql(Engine::Postgresql, "SELECT 1;").unwrap(),
+            explain_sql(SqlDialect::Postgresql, "SELECT 1;").unwrap(),
             "EXPLAIN SELECT 1"
         );
-        assert!(explain_sql(Engine::Postgresql, "SELECT 1; SELECT 2").is_err());
-        assert!(explain_sql(Engine::Postgresql, "DROP TABLE customers").is_err());
+        assert!(explain_sql(SqlDialect::Postgresql, "SELECT 1; SELECT 2").is_err());
+        assert!(explain_sql(SqlDialect::Postgresql, "DROP TABLE customers").is_err());
     }
 
     #[test]
     fn identifier_quoting_escapes_quotes_and_rejects_control_characters() {
         assert_eq!(
-            quote_identifier("order\"items").unwrap(),
+            SqlDialect::Postgresql
+                .quote_identifier("order\"items")
+                .unwrap(),
             "\"order\"\"items\""
         );
-        assert!(quote_identifier("bad\nname").is_err());
-        assert!(quote_identifier("").is_err());
+        assert!(
+            SqlDialect::Postgresql
+                .quote_identifier("bad\nname")
+                .is_err()
+        );
+        assert!(SqlDialect::Postgresql.quote_identifier("").is_err());
     }
 }

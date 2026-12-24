@@ -175,6 +175,11 @@ pub(super) async fn connection(
         ));
     }
     let connection = services.connections.live_connection(workspace, &id).await?;
+    if !connection.capabilities().supports_investigations {
+        return Err(AppError::validation(
+            "Investigations are unavailable for this database engine.",
+        ));
+    }
     connection.check_investigation_role().await?;
     Ok((connection, id))
 }

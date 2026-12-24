@@ -203,7 +203,7 @@ export function PlaybookBuilder({
   onSave: (definition: Definition) => void;
   busy: boolean;
 }) {
-  const { profiles } = useDatabaseWorkspace();
+  const { profiles, engineCapabilities } = useDatabaseWorkspace();
   const [draft, setDraft] = useState<Definition>(() => ({
     ...initial,
     parameters: initial.parameters ?? [],
@@ -308,7 +308,7 @@ export function PlaybookBuilder({
               .filter(
                 (profile) =>
                   profile.config.readOnly &&
-                  profile.config.engine === "postgresql",
+                  engineCapabilities(profile.config.engine)?.supportsAutomation,
               )
               .map((profile): [string, string] => [profile.id, profile.name]),
           ]}

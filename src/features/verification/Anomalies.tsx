@@ -79,7 +79,9 @@ export function Anomalies({ investigationId }: { investigationId?: string }) {
   const interrupted = useRef(false);
   const current = runs.find((item) => item.id === selected?.id) ?? selected;
   const available = workspace.profiles.filter(
-    ({ config }) => config.engine === "postgresql" && config.readOnly,
+    ({ config }) =>
+      config.readOnly &&
+      workspace.engineCapabilities(config.engine)?.supportsVerification,
   );
   const caseCandidates = cases.filter(
     (item) =>

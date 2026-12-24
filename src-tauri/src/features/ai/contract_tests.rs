@@ -2,6 +2,7 @@ use super::models::{Answer, Format, Preferences, Provider, ResponseKind, Task};
 use super::providers::{Generation, Message, Protocol, Role};
 use super::service::{Approval, Target, approved_query, system_prompt};
 use crate::core::errors::ErrorCode;
+use crate::database::query::SqlDialect;
 use crate::database::{
     adapter::DatabaseAdapter, adapters::postgres::PostgresAdapter, model::SslMode,
 };
@@ -137,7 +138,7 @@ fn serve_fixture(
 
 fn task_input(task: Task, question: &str) -> (String, Vec<Message>) {
     (
-        system_prompt(task),
+        system_prompt(task, SqlDialect::Postgresql),
         vec![Message {
             role: Role::User,
             content: question.into(),
@@ -211,7 +212,7 @@ async fn run_contract(
     assert!(wire.to_string().contains(question));
     assert_eq!(output.tokens.input, Some(23));
     assert_eq!(output.tokens.output, Some(7));
-    Answer::parse(task, output.text)
+    Answer::parse(task, SqlDialect::Postgresql, output.text)
 }
 
 fn proposal(sql: &str) -> String {
@@ -370,7 +371,8 @@ async fn groq_retries_once_and_uses_nonstreaming_json_schema() {
             .generate(&preferences, "fixture-key", &generation, |_, _| {})
             .await;
         if final_status == 200 {
-            let answer = Answer::parse(Task::Ask, response.unwrap().text).unwrap();
+            let answer =
+                Answer::parse(Task::Ask, SqlDialect::Postgresql, response.unwrap().text).unwrap();
             assert_eq!(answer.sql, COUNT);
         } else {
             let error = response.unwrap_err();
@@ -531,6 +533,7 @@ async fn approved_proposals_return_expected_synthetic_postgres_results() {
     let query = |sql| {
         approved_query(
             Approval {
+                dialect: SqlDialect::Postgresql,
                 target: Target {
                     connection_id: "fixture".into(),
                     database: config.database.clone(),
@@ -713,6 +716,7 @@ async fn consent_cancellation_approvals_and_usage_are_scoped() {
             pool,
             &workspace,
             input(request_id, "outdated".into()),
+            Some(SqlDialect::Postgresql),
             || async { panic!("consent must precede loading context") },
             |_| {}
         )
@@ -725,6 +729,7 @@ async fn consent_cancellation_approvals_and_usage_are_scoped() {
             pool,
             &workspace,
             input(request_id, configuration.revision.clone()),
+            Some(SqlDialect::Postgresql),
             || async { Ok(Value::Null) },
             |_| {},
         )
@@ -750,6 +755,7 @@ async fn consent_cancellation_approvals_and_usage_are_scoped() {
             pool,
             &workspace,
             input(request_id.clone(), configuration.revision.clone()),
+            Some(SqlDialect::Postgresql),
             || async {
                 started.send(()).unwrap();
                 std::future::pending().await
@@ -772,6 +778,7 @@ async fn consent_cancellation_approvals_and_usage_are_scoped() {
                 uuid::Uuid::new_v4().to_string(),
                 configuration.revision.clone(),
             ),
+            Some(SqlDialect::Postgresql),
             || async { Ok(Value::Null) },
             |_| {},
         )

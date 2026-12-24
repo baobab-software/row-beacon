@@ -84,7 +84,9 @@ export function DatasetCompare() {
   const [version, update] = useState(0);
   const [deleting, remove] = useState<ComparisonSummary>();
   const available = workspace.profiles.filter(
-    ({ config }) => config.engine === "postgresql" && config.readOnly,
+    ({ config }) =>
+      config.readOnly &&
+      workspace.engineCapabilities(config.engine)?.supportsVerification,
   );
 
   function failure(error: unknown) {

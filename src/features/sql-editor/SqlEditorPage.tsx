@@ -42,6 +42,10 @@ import { SqlInput } from "./SqlInput";
 
 type OutputTab = "Results" | "Messages" | "Explain";
 type RunResult = QueryOutput & { source: string };
+type RunningOperation = {
+  executionId: string;
+  supportsQueryCancellation: boolean;
+};
 type QueryTab = {
   id: number;
   sql: string;
@@ -68,11 +72,16 @@ export default function SqlEditorPage({
 }) {
   const workspace = useDatabaseWorkspace();
   const catalog = useCatalog(visible);
+  const capabilities = workspace.sessions.find(
+    (session) => session.connectionId === catalog.profile?.id,
+  )?.capabilities;
   const [tabs, setTabs] = useState<QueryTab[]>([{ id: 1, sql: "" }]);
   const [active, setActive] = useState(1);
   const [tabPanel, setTabPanel] = useState<OutputTab>("Results");
   const [schemaChoice, setSchemaChoice] = useState({ key: "", name: "" });
-  const [operations, setOperations] = useState<Record<number, string>>({});
+  const [operations, setOperations] = useState<
+    Record<number, RunningOperation>
+  >({});
   const [pending, setPending] = useState<{
     input: QueryInput;
     tab: number;
@@ -129,7 +138,7 @@ export default function SqlEditorPage({
     action: "begin" | "commit" | "rollback" | "status",
   ) {
     const id = catalog.profile?.id;
-    if (!id) return;
+    if (!id || !capabilities?.supportsTransactions) return;
     if (action !== "status") setTransactionBusy(true);
     try {
       const status = await databaseService.transaction(
@@ -187,6 +196,7 @@ export default function SqlEditorPage({
     if (
       !catalog.profile ||
       !catalog.connected ||
+      (explain && !capabilities?.supportsQueryExplain) ||
       activeJobs.current.has(tab.id) ||
       pending ||
       transactionBusy
@@ -219,7 +229,9 @@ export default function SqlEditorPage({
       .join(" · ");
     activeJobs.current.add(targetTab);
     try {
-      if (await databaseService.requiresConfirmation(statement, explain)) {
+      if (
+        await databaseService.requiresConfirmation(input.id, statement, explain)
+      ) {
         setPending({ input, tab: targetTab, source });
         return;
       }
@@ -236,7 +248,13 @@ export default function SqlEditorPage({
 
   async function execute(input: QueryInput, targetTab: number, source: string) {
     const { explain, executionId } = input;
-    setOperations((current) => ({ ...current, [targetTab]: executionId }));
+    const supportsQueryCancellation =
+      workspace.sessions.find((session) => session.connectionId === input.id)
+        ?.capabilities?.supportsQueryCancellation ?? false;
+    setOperations((current) => ({
+      ...current,
+      [targetTab]: { executionId, supportsQueryCancellation },
+    }));
     updateTab(targetTab, {
       message: "Running query…",
       error: false,
@@ -270,9 +288,9 @@ export default function SqlEditorPage({
   }
 
   async function stop() {
-    if (operation) {
+    if (operation?.supportsQueryCancellation) {
       try {
-        await databaseService.stop(operation);
+        await databaseService.stop(operation.executionId);
       } catch (failure) {
         updateTab(tab.id, {
           message: operationMessage(failure, "Could not stop the query."),
@@ -472,43 +490,45 @@ export default function SqlEditorPage({
                   ))}
                 </WorkspaceSelect>
               </label>
-              {transactionStatus?.active ? (
-                <>
-                  <button
-                    type="button"
-                    className={secondaryButton}
-                    disabled={
-                      transactionBusy ||
-                      Boolean(Object.keys(operations).length) ||
-                      transactionStatus.aborted
-                    }
-                    onClick={() => void changeTransaction("commit")}
-                  >
-                    Commit
-                  </button>
+              {capabilities?.supportsTransactions &&
+                (transactionStatus?.active ? (
+                  <>
+                    <button
+                      type="button"
+                      className={secondaryButton}
+                      disabled={
+                        transactionBusy ||
+                        Boolean(Object.keys(operations).length) ||
+                        transactionStatus.aborted
+                      }
+                      onClick={() => void changeTransaction("commit")}
+                    >
+                      Commit
+                    </button>
+                    <button
+                      type="button"
+                      className={secondaryButton}
+                      disabled={
+                        transactionBusy ||
+                        Boolean(Object.keys(operations).length)
+                      }
+                      onClick={() => void changeTransaction("rollback")}
+                    >
+                      Rollback
+                    </button>
+                  </>
+                ) : (
                   <button
                     type="button"
                     className={secondaryButton}
                     disabled={
                       transactionBusy || Boolean(Object.keys(operations).length)
                     }
-                    onClick={() => void changeTransaction("rollback")}
+                    onClick={() => void changeTransaction("begin")}
                   >
-                    Rollback
+                    Begin transaction
                   </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className={secondaryButton}
-                  disabled={
-                    transactionBusy || Boolean(Object.keys(operations).length)
-                  }
-                  onClick={() => void changeTransaction("begin")}
-                >
-                  Begin transaction
-                </button>
-              )}
+                ))}
             </>
           )}
           <button
@@ -529,7 +549,7 @@ export default function SqlEditorPage({
             type="button"
             aria-label="Stop query"
             title="Stop query"
-            disabled={!operation}
+            disabled={!operation?.supportsQueryCancellation}
             onClick={() => void stop()}
             className={`grid size-9 cursor-pointer place-items-center rounded-lg border border-workspace-border hover:bg-workspace-elevated disabled:cursor-default disabled:opacity-35 ${controlFocus}`}
           >
@@ -674,12 +694,12 @@ export default function SqlEditorPage({
             icon={Layers}
             title="Query plan"
             description={
-              catalog.profile.config.engine === "sqlserver"
-                ? "Explain is unavailable for Microsoft SQL Server."
+              !capabilities?.supportsQueryExplain
+                ? "Explain is unavailable for this connection."
                 : "Review the database query plan before running a statement."
             }
           >
-            {catalog.profile.config.engine !== "sqlserver" && (
+            {capabilities?.supportsQueryExplain && (
               <button
                 type="button"
                 onClick={() => void run(true)}

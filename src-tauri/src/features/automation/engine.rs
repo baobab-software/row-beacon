@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     core::errors::{AppError, AppResult, ErrorCode},
-    database::{adapter::DatabaseConnection, model::Engine},
+    database::adapter::DatabaseConnection,
     features::{
         connections::ConnectionService,
         evidence::sha256_hex,
@@ -116,11 +116,13 @@ async fn resolve_scope(
     let profile = connections
         .profile(workspace, &book.definition.connection_id)
         .await?;
-    if profile.config.engine != Engine::Postgresql || !profile.config.read_only {
-        return Err(AppError::validation(
-            "Use a saved read-only PostgreSQL profile.",
-        ));
-    }
+    let engine = connections.engine_definition(profile.config.engine);
+    let dialect = engine
+        .dialect
+        .filter(|_| profile.config.read_only && engine.capabilities.supports_automation)
+        .ok_or_else(|| {
+            AppError::validation("Use a saved read-only connection that supports automation.")
+        })?;
     let suites = verification::suites(pool, workspace).await?;
     let mut steps = BTreeMap::new();
     let mut snapshots = BTreeMap::new();
@@ -191,7 +193,7 @@ async fn resolve_scope(
                     "Use enabled verification rules on the approved connection.",
                 ));
             }
-            verification::plan(&rule.config)?;
+            verification::plan(dialect, &rule.config)?;
             identity.push((&step.id, rule.id.clone(), rule.version));
             rules.push(rule);
         }
@@ -704,7 +706,7 @@ impl Execution<'_> {
                 };
                 let answer = tokio::select! {
                     _ = self.job.cancel_signal.notified() => return Err(AppError::new(ErrorCode::QueryCancelled,"Automation cancelled.")),
-                    answer = ai.generate(pool,self.workspace,input,|| async { Ok(json!(aggregates)) }, |_| {}) => answer?,
+                    answer = ai.generate(pool,self.workspace,input,None,|| async { Ok(json!(aggregates)) }, |_| {}) => answer?,
                 };
                 result.ai_review = Some(answer.answer.text.chars().take(2_000).collect());
             }

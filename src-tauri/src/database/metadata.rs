@@ -90,9 +90,9 @@ pub struct ObjectSummary {
 }
 
 impl ObjectSummary {
-    pub fn reference(&self) -> ObjectRef {
+    pub fn reference(&self, engine: Engine) -> ObjectRef {
         ObjectRef {
-            engine: Engine::Postgresql,
+            engine,
             database: self.database.clone(),
             schema: self.schema.clone(),
             name: self.name.clone(),

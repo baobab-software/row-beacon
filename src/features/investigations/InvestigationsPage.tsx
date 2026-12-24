@@ -66,7 +66,9 @@ export default function InvestigationsPage() {
   );
   const readOnly = workspace.profiles.filter(
     (profile) =>
-      profile.config.engine === "postgresql" && profile.config.readOnly,
+      profile.config.readOnly &&
+      workspace.engineCapabilities(profile.config.engine)
+        ?.supportsInvestigations,
   );
 
   useEffect(() => {
@@ -510,8 +512,8 @@ export default function InvestigationsPage() {
             </label>
             {!readOnly.length && (
               <p className="text-xs text-workspace-secondary">
-                Create a read-only PostgreSQL profile with a least-privilege
-                role to investigate live data.
+                Create a read-only connection with a least-privilege role to
+                investigate live data.
               </p>
             )}
             <div className="grid gap-2 sm:grid-cols-2">

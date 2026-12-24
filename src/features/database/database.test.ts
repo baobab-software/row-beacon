@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionLocation, emptyConfig, engineAvailable } from "./engines";
+import { connectionLocation, emptyConfig } from "./engines";
 import { errorCode, operationMessage } from "./service";
 
 describe("connection configuration", () => {
@@ -31,13 +31,6 @@ describe("connection configuration", () => {
       database: "app",
     };
     expect(connectionLocation(config)).toBe("[2001:db8::1]:5432/app");
-  });
-
-  it("only marks PostgreSQL as available", () => {
-    expect(engineAvailable("postgresql")).toBe(true);
-    for (const engine of ["mysql", "mariadb", "sqlite", "sqlserver"] as const) {
-      expect(engineAvailable(engine)).toBe(false);
-    }
   });
 });
 

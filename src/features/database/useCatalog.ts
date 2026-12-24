@@ -16,13 +16,17 @@ export function useCatalog(
     initialDatabase,
   }: { relationsOnly?: boolean; initialDatabase?: string } = {},
 ) {
-  const { profiles, engines, activeId, selectConnection, refresh, sessions } =
-    useDatabaseWorkspace();
+  const {
+    profiles,
+    engineCapabilities,
+    activeId,
+    selectConnection,
+    refresh,
+    sessions,
+  } = useDatabaseWorkspace();
   const profile = profiles.find(({ id }) => id === activeId);
   const id = profile?.id ?? "";
-  const capabilities = engines.find(
-    ({ id }) => id === profile?.config.engine,
-  )?.capabilities;
+  const capabilities = profile && engineCapabilities(profile.config.engine);
   const session = sessions.find((item) => item.connectionId === id);
   const [choice, setChoice] = useState({ key: "", database: "" });
   const [version, setVersion] = useState(0);
