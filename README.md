@@ -28,7 +28,7 @@ The following relational database engines are on our roadmap.
 
 | Database                                                           | Status                                                                    |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------- |
-| [PostgreSQL](https://www.postgresql.org/)                          | Supported in v0.3.0. Development and integration tests use PostgreSQL 16. |
+| [PostgreSQL](https://www.postgresql.org/)                          | Supported. See the [PostgreSQL compatibility matrix](docs/postgresql.md#compatibility-matrix). |
 | [MySQL](https://www.mysql.com/)                                    | Coming soon                                                               |
 | [MariaDB](https://mariadb.org/)                                    | Coming soon                                                               |
 | [SQLite](https://sqlite.org/)                                      | Coming soon                                                               |

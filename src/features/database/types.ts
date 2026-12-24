@@ -89,6 +89,7 @@ export interface SessionInfo {
   status: SessionStatus;
   serverVersion: string | null;
   databaseName: string | null;
+  capabilities: EngineCapabilities | null;
 }
 
 export interface ConnectionHistoryEntry {
@@ -112,6 +113,9 @@ export interface EngineCapabilities {
   supportsReadOnlySessions: boolean;
   supportsTransactions: boolean;
   supportsQueryExplain: boolean;
+  supportsInvestigations: boolean;
+  supportsVerification: boolean;
+  supportsAutomation: boolean;
 }
 
 export interface EngineDefinition {
@@ -121,6 +125,7 @@ export interface EngineDefinition {
   available: boolean;
   comingSoon: boolean;
   capabilities: EngineCapabilities;
+  dialect: "postgresql" | null;
 }
 
 export interface ParsedConnectionUrl {

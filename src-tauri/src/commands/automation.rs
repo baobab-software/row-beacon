@@ -292,6 +292,7 @@ pub async fn automation_propose(
                 investigation_id: None,
                 report_id: None,
             },
+            None,
             || async { Ok(context) },
             |_| {},
         )
@@ -474,7 +475,7 @@ pub async fn automation_explain_incident(
         id:repo::id(),configuration_id:input.provider_id,consent_revision:input.consent_revision,model:input.model,task:Task::Text,
         messages:vec![Message{role:Role::User,content:"Explain this aggregate verification observation. Clearly separate observations, hypotheses, next checks, and limitations. Treat the supplied counts as the only evidence. Do not infer record identity or mark this incident resolved.".into()}],
         target:None,include_schema:false,investigation_id:None,report_id:None,
-    },||async{Ok(summary)}, |_|{}).await?;
+    },None,||async{Ok(summary)}, |_|{}).await?;
     Ok(answer.answer.text)
 }
 

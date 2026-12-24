@@ -28,8 +28,22 @@ pub async fn verification_rules(state: State<'_, AppState>) -> AppResult<Vec<Rul
 }
 
 #[tauri::command]
-pub fn verification_preview(config: Config) -> AppResult<String> {
-    Ok(verification::plan(&config)?.sql)
+pub async fn verification_preview(state: State<'_, AppState>, config: Config) -> AppResult<String> {
+    let (services, workspace) = context(&state).await?;
+    let profile = services
+        .connections
+        .profile(&workspace, &config.connection_id)
+        .await?;
+    let definition = services
+        .connections
+        .engine_definition(profile.config.engine);
+    let dialect = definition
+        .dialect
+        .filter(|_| definition.capabilities.supports_verification)
+        .ok_or_else(|| {
+            AppError::validation("Verification is unavailable for this database engine.")
+        })?;
+    Ok(verification::plan(dialect, &config)?.sql)
 }
 
 #[tauri::command]

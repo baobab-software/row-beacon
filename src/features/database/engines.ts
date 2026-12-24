@@ -26,17 +26,6 @@ export const engines = {
 
 export const engineOptions = Object.keys(engines) as Engine[];
 
-/**
- * Only engines with a registered, exercised adapter may be used to create
- * connections. The rest stay visible so the roadmap is clear, but the backend
- * rejects them as unsupported.
- */
-export const availableEngines: readonly Engine[] = ["postgresql"];
-
-export function engineAvailable(engine: Engine) {
-  return availableEngines.includes(engine);
-}
-
 export const environments = {
   development: {
     label: "Development",

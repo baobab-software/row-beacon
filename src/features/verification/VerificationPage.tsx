@@ -234,7 +234,7 @@ export default function VerificationPage({
             Verification
           </h1>
           <p className="text-sm text-workspace-secondary">
-            Check PostgreSQL data against defined expectations.
+            Check database records against defined expectations.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">

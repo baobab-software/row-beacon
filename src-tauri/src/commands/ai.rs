@@ -107,7 +107,28 @@ pub async fn ai_generate(
     let report = input.report_id.clone();
     let execution_target = input.target.clone();
     let task = input.task;
-    services.ai.generate(pool, &workspace, input, || async {
+    let dialect = match &execution_target {
+        Some(target) => {
+            let profile = services
+                .connections
+                .profile(&workspace, &target.connection_id)
+                .await?;
+            let definition = services
+                .connections
+                .engine_definition(profile.config.engine);
+            Some(
+                definition
+                    .dialect
+                    .filter(|_| definition.capabilities.supports_investigations)
+                    .ok_or_else(|| {
+                        AppError::validation("Ask Data is unavailable for this database engine.")
+                    })?,
+            )
+        }
+        // Preserve SQL drafting without a connection using the reference dialect.
+        None => None,
+    };
+    services.ai.generate(pool, &workspace, input, dialect, || async {
         let schema = match scope {
             Some(scope) => schema_context(&services, &workspace, &scope).await?,
             None => Value::Null,

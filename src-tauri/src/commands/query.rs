@@ -5,7 +5,7 @@ use crate::database::metadata::{
     BrowseResult, ForeignKeyRelationship, ObjectSummary, TableBrowseRequest, TableStructure,
 };
 use crate::database::query::{
-    QueryProvenance, QueryRequest, QueryResult, TransactionStatus, validate_identifier,
+    QueryProvenance, QueryRequest, QueryResult, SqlDialect, TransactionStatus, validate_identifier,
 };
 use crate::features::query_library::{self, HistoryEntry, HistoryPreferences, SavedQuery};
 use serde::Deserialize;
@@ -244,21 +244,32 @@ pub struct RunInput {
     pub(super) query: QueryRequest,
 }
 
-fn requires_confirmation(sql: &str, explain: bool) -> bool {
+fn requires_confirmation(dialect: SqlDialect, sql: &str, explain: bool) -> bool {
     if explain {
         return false;
     }
-    !crate::database::query::is_unconfirmed_read(sql)
+    !crate::database::query::is_unconfirmed_read(dialect, sql)
 }
 
 #[tauri::command]
-pub fn query_needs_confirmation(sql: String, explain: bool) -> AppResult<bool> {
+pub async fn query_needs_confirmation(
+    state: State<'_, AppState>,
+    id: String,
+    sql: String,
+    explain: bool,
+) -> AppResult<bool> {
     if sql.len() > crate::database::query::MAX_SQL_BYTES {
         return Err(AppError::validation(
             "Enter a SQL statement no larger than 1 MB.",
         ));
     }
-    Ok(requires_confirmation(&sql, explain))
+    let connection = connection(&state, &id).await?;
+    if explain && !connection.capabilities().supports_query_explain {
+        return Err(AppError::validation(
+            "Explain is unavailable for this database engine.",
+        ));
+    }
+    Ok(requires_confirmation(connection.dialect(), &sql, explain))
 }
 
 #[tauri::command]
@@ -280,14 +291,6 @@ pub(super) async fn run_in_workspace(
     ai_approval: Option<&str>,
 ) -> AppResult<QueryResult> {
     input.query.validate()?;
-    if input.investigation_id.is_none()
-        && !input.confirmed
-        && requires_confirmation(&input.query.sql, input.query.explain)
-    {
-        return Err(AppError::validation(
-            "Confirm execution of this statement or script before running it.",
-        ));
-    }
     let id = input.query.execution_id.clone();
     let guard = jobs.register_pending(&id, workspace.clone())?;
     let investigation = input.investigation_id.as_deref();
@@ -306,6 +309,19 @@ pub(super) async fn run_in_workspace(
             .live_connection(&workspace, &input.id)
             .await?
     };
+    if input.query.explain && !connection.capabilities().supports_query_explain {
+        return Err(AppError::validation(
+            "Explain is unavailable for this database engine.",
+        ));
+    }
+    if investigation.is_none()
+        && !input.confirmed
+        && requires_confirmation(connection.dialect(), &input.query.sql, input.query.explain)
+    {
+        return Err(AppError::validation(
+            "Confirm execution of this statement or script before running it.",
+        ));
+    }
     if ai_approval.is_some() && investigation.is_none() {
         connection.check_investigation_role().await?;
     }
@@ -327,9 +343,15 @@ pub(super) async fn run_in_workspace(
             "The query was cancelled.",
         ))
     } else if let Some(approval_id) = ai_approval {
+        let approval = services.ai.pending_approval(&workspace, approval_id)?;
+        if approval.dialect != connection.dialect() {
+            return Err(AppError::validation(
+                "The connection dialect changed. Generate a new proposal.",
+            ));
+        }
         services.ai.approve(&workspace, approval_id)?;
         let mut query = input.query;
-        query.schema = Some("pg_catalog".into());
+        query.schema = Some(connection.dialect().restricted_search_schema().to_owned());
         connection.execute_investigation(query).await
     } else if investigation.is_some() {
         connection.execute_investigation(input.query).await
@@ -458,9 +480,17 @@ pub async fn stop_query(
                 .get_mut(&operation_id)
                 .filter(|job| job.workspace == workspace)
                 .map(|job| {
+                    if let Some(connection) = &job.connection
+                        && !connection.capabilities().supports_query_cancellation
+                    {
+                        return Err(AppError::validation(
+                            "Cancellation is unavailable for this database engine.",
+                        ));
+                    }
                     job.cancel_requested.store(true, Ordering::SeqCst);
-                    job.connection.as_ref().map(Arc::clone)
+                    Ok(job.connection.as_ref().map(Arc::clone))
                 })
+                .transpose()?
         };
         match connection {
             None => {
@@ -504,6 +534,11 @@ pub async fn query_transaction(
     action: TransactionAction,
 ) -> AppResult<TransactionStatus> {
     let connection = connection(&state, &id).await?;
+    if !connection.capabilities().supports_transactions {
+        return Err(AppError::validation(
+            "Transactions are unavailable for this database engine.",
+        ));
+    }
     match action {
         TransactionAction::Begin => connection.begin_transaction(database.as_deref()).await,
         TransactionAction::Commit => connection.commit_transaction().await,
@@ -565,25 +600,37 @@ pub async fn saved_queries(
 
 #[cfg(test)]
 mod tests {
-    use super::requires_confirmation;
+    use super::{SqlDialect, requires_confirmation};
 
     #[test]
     fn protects_writes_and_ambiguous_statements() {
-        assert!(!requires_confirmation("SELECT 1", false));
-        assert!(requires_confirmation("DELETE FROM customers", false));
+        assert!(!requires_confirmation(
+            SqlDialect::Postgresql,
+            "SELECT 1",
+            false
+        ));
         assert!(requires_confirmation(
+            SqlDialect::Postgresql,
+            "DELETE FROM customers",
+            false
+        ));
+        assert!(requires_confirmation(
+            SqlDialect::Postgresql,
             "SELECT * INTO snapshot FROM customers",
             false
         ));
         assert!(requires_confirmation(
+            SqlDialect::Postgresql,
             "SELECT 1; DROP TABLE customers",
             false
         ));
         assert!(requires_confirmation(
+            SqlDialect::Postgresql,
             "WITH changed AS (DELETE FROM customers RETURNING *) SELECT * FROM changed",
             false
         ));
         assert!(requires_confirmation(
+            SqlDialect::Postgresql,
             "EXPLAIN ANALYZE DELETE FROM customers",
             false
         ));

@@ -1,7 +1,7 @@
 use crate::core::errors::{AppError, AppResult};
 use crate::database::adapter::DatabaseAdapter;
 use crate::database::adapters::postgres::PostgresAdapter;
-use crate::database::capabilities::{self, EngineDefinition};
+use crate::database::capabilities::EngineDefinition;
 use crate::database::model::Engine;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,12 +21,9 @@ impl Default for EngineRegistry {
 impl EngineRegistry {
     pub fn new() -> Self {
         let mut adapters: HashMap<Engine, Arc<dyn DatabaseAdapter>> = HashMap::new();
-        adapters.insert(Engine::Postgresql, Arc::new(PostgresAdapter::new()));
+        let postgres = PostgresAdapter::new();
+        adapters.insert(postgres.engine(), Arc::new(postgres));
         Self { adapters }
-    }
-
-    pub fn is_available(&self, engine: Engine) -> bool {
-        self.adapters.contains_key(&engine)
     }
 
     pub fn adapter(&self, engine: Engine) -> AppResult<Arc<dyn DatabaseAdapter>> {
@@ -37,14 +34,18 @@ impl EngineRegistry {
     }
 
     pub fn definition(&self, engine: Engine) -> EngineDefinition {
-        let available = self.is_available(engine);
+        let adapter = self.adapters.get(&engine);
+        let available = adapter.is_some();
         EngineDefinition {
             id: engine,
             label: engine.label().to_owned(),
             default_port: engine.default_port(),
             available,
             coming_soon: !available,
-            capabilities: capabilities::capabilities(engine),
+            capabilities: adapter
+                .map(|adapter| adapter.capabilities())
+                .unwrap_or_default(),
+            dialect: adapter.map(|adapter| adapter.dialect()),
         }
     }
 
@@ -63,14 +64,13 @@ mod tests {
     #[test]
     fn only_postgresql_is_available() {
         let registry = EngineRegistry::new();
-        assert!(registry.is_available(Engine::Postgresql));
+        assert!(registry.adapter(Engine::Postgresql).is_ok());
         for engine in [
             Engine::Mysql,
             Engine::Mariadb,
             Engine::Sqlite,
             Engine::Sqlserver,
         ] {
-            assert!(!registry.is_available(engine));
             assert!(registry.adapter(engine).is_err());
         }
         let definitions = registry.definitions();
@@ -85,8 +85,17 @@ mod tests {
         assert!(postgres.capabilities.supports_ssl);
         assert!(postgres.capabilities.supports_schemas);
 
-        let sqlite = registry.definition(Engine::Sqlite);
-        assert!(!sqlite.capabilities.supports_ssl);
-        assert!(!sqlite.capabilities.supports_multiple_databases);
+        assert_eq!(
+            postgres.dialect,
+            Some(crate::database::query::SqlDialect::Postgresql)
+        );
+        for definition in registry
+            .definitions()
+            .into_iter()
+            .filter(|engine| !engine.available)
+        {
+            assert_eq!(definition.capabilities, Default::default());
+            assert_eq!(definition.dialect, None);
+        }
     }
 }

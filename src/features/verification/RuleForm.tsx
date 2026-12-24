@@ -51,10 +51,12 @@ export function RuleForm({
   close: () => void;
   saved: () => void;
 }) {
-  const { profiles, sessions, refresh } = useDatabaseWorkspace();
+  const { profiles, sessions, refresh, engineCapabilities } =
+    useDatabaseWorkspace();
   const connections = profiles.filter(
     (profile) =>
-      profile.config.engine === "postgresql" && profile.config.readOnly,
+      profile.config.readOnly &&
+      engineCapabilities(profile.config.engine)?.supportsVerification,
   );
   const config = rule?.config;
   const original = config?.check;

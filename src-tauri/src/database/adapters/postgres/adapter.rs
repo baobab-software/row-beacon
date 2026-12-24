@@ -1,7 +1,8 @@
 use crate::core::errors::{AppError, AppResult, ErrorCode};
 use crate::database::adapter::{DatabaseAdapter, DatabaseConnection, TestConnectionResult};
-use crate::database::capabilities::{self, EngineCapabilities};
+use crate::database::capabilities::EngineCapabilities;
 use crate::database::model::{ConnectionConfig, Engine, ServerInfo, SslMode};
+use crate::database::query::SqlDialect;
 use async_trait::async_trait;
 use sqlx::{
     ConnectOptions, Connection, PgConnection,
@@ -14,6 +15,20 @@ use super::{config, connection::PostgresConnection, errors};
 
 #[derive(Default)]
 pub struct PostgresAdapter;
+
+pub(super) const CAPABILITIES: EngineCapabilities = EngineCapabilities {
+    supports_ssl: true,
+    supports_schemas: true,
+    supports_multiple_databases: true,
+    supports_connection_url: true,
+    supports_query_cancellation: true,
+    supports_read_only_sessions: true,
+    supports_transactions: true,
+    supports_query_explain: true,
+    supports_investigations: true,
+    supports_verification: true,
+    supports_automation: true,
+};
 
 impl PostgresAdapter {
     pub fn new() -> Self {
@@ -97,7 +112,11 @@ impl DatabaseAdapter for PostgresAdapter {
     }
 
     fn capabilities(&self) -> EngineCapabilities {
-        capabilities::capabilities(Engine::Postgresql)
+        CAPABILITIES
+    }
+
+    fn dialect(&self) -> SqlDialect {
+        SqlDialect::Postgresql
     }
 
     fn validate(&self, config: &ConnectionConfig) -> AppResult<()> {
@@ -208,6 +227,50 @@ mod integration_tests {
             .expect_err("the test should fail");
         assert_eq!(error.code, ErrorCode::AuthenticationFailed);
         assert!(!error.message.contains("definitely-not-the-password"));
+    }
+
+    #[tokio::test]
+    async fn verifies_tls_hostname_and_certificate() {
+        let Ok(url) = std::env::var("ROWBEACON_POSTGRES_TLS_URL") else {
+            return;
+        };
+        let parsed = crate::features::connections::validation::parse_connection_url(&url)
+            .expect("ROWBEACON_POSTGRES_TLS_URL must be a valid PostgreSQL URL");
+        let password = parsed.password.unwrap_or_default();
+        let mut config = parsed.config;
+        assert_eq!(config.ssl_mode, SslMode::VerifyFull);
+        let adapter = PostgresAdapter;
+        let result = adapter.test(&config, &password).await.unwrap();
+        assert_eq!(result.ssl_status.as_deref(), Some("encrypted"));
+
+        // The fixture certificate has a DNS SAN for localhost and no IP SAN.
+        config.host = "127.0.0.1".to_owned();
+        let error = adapter.test(&config, &password).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::TlsError);
+    }
+
+    #[tokio::test]
+    async fn reads_citext_and_preserves_nulls_and_numeric_precision() {
+        let Some((config, password)) = target() else {
+            return;
+        };
+        let connection = PostgresAdapter
+            .connect(&local_config(config), &password)
+            .await
+            .unwrap();
+        let output = connection
+            .execute(request(
+                "SELECT 'Mixed Case'::public.citext, NULL::public.citext, 12345678901234567890.1234567890::numeric",
+            ))
+            .await
+            .unwrap();
+        let row = &output.rows[0];
+        assert_eq!(row[0].to_plain_text().as_deref(), Some("Mixed Case"));
+        assert!(matches!(row[1], crate::database::values::DbValue::Null));
+        assert_eq!(
+            row[2].to_plain_text().as_deref(),
+            Some("12345678901234567890.1234567890")
+        );
     }
 
     fn request(sql: &str) -> crate::database::query::QueryRequest {

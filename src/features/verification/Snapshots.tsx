@@ -19,7 +19,8 @@ import {
 } from "./service";
 
 export function Snapshots({ investigationId }: { investigationId?: string }) {
-  const { profiles, sessions, refresh } = useDatabaseWorkspace();
+  const { profiles, sessions, refresh, engineCapabilities } =
+    useDatabaseWorkspace();
   const [items, setItems] = useState<SnapshotSummary[]>([]);
   const [version, update] = useState(0);
   const [error, setError] = useState<string>();
@@ -38,7 +39,9 @@ export function Snapshots({ investigationId }: { investigationId?: string }) {
   }>();
   const [deleting, remove] = useState<SnapshotSummary>();
   const available = profiles.filter(
-    ({ config }) => config.engine === "postgresql" && config.readOnly,
+    ({ config }) =>
+      config.readOnly &&
+      engineCapabilities(config.engine)?.supportsVerification,
   );
   function failure(error: unknown) {
     setError(

@@ -980,7 +980,7 @@ export function AskData({
               The provider will receive your question
               {turns.length > 0 ? ", recent conversation turns" : ""}
               {includeSchema && readyTarget && !reportId && task !== "text"
-                ? ", and selected PostgreSQL schema metadata"
+                ? ", and selected database schema metadata"
                 : ""}
               {investigationId
                 ? ", and the investigation title, objective and status"
@@ -1040,7 +1040,7 @@ export function AskData({
               </>
             ) : (
               !approvalCheck && (
-                <p role="status">Checking the PostgreSQL connection…</p>
+                <p role="status">Checking the database connection…</p>
               )
             )}
             <div className="flex justify-end gap-2">

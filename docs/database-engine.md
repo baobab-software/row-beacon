@@ -6,7 +6,7 @@
 | --- | --- |
 | React and TypeScript | Connection workflows, editor tabs, schema browser, result grids, query library and export controls |
 | Tauri application commands | Typed IPC validation, workspace resolution, operation IDs and native save dialogs |
-| Database registry and session manager | Engine capabilities, active connection lifecycle and workspace-scoped sessions |
+| Database registry and session manager | Adapter-provided capabilities and SQL dialects, active connection lifecycle and workspace-scoped sessions |
 | PostgreSQL adapter | Bounded pools, TLS, catalog introspection, query execution, cancellation and transaction state |
 | SQLite and OS credential store | Versioned local state and separately stored authentication secrets |
 
@@ -24,7 +24,7 @@ Schema nodes are fetched as they expand. The explorer caches loaded nodes in its
 
 ## Bounds and known limitations
 
-- PostgreSQL is the only supported external engine. PostgreSQL 16 is the integration target. SSL modes beyond the verified default are available for compatibility. Custom certificate file selection in the UI is outside this milestone. Deployments can provide a trusted root through PostgreSQL connection environment settings.
+- PostgreSQL is the only supported external engine. See the [PostgreSQL compatibility matrix](postgresql.md#compatibility-matrix) for validation coverage. SSL modes beyond the verified default are available for compatibility. Custom certificate file selection in the UI is outside this milestone. Deployments can provide a trusted root through PostgreSQL connection environment settings.
 - An explicit transaction accepts a single statement per run and is shared by editor tabs that use the same connection. PostgreSQL script execution accepts up to 100 statement results outside an explicit transaction. Read-only profiles accept one read statement per run.
 - SQL results are capped at 5,000 rows per execution and approximately 8 MiB of decoded values before serialization. The default SQL limit is 500. Table previews default to 100, cap at 500 and retrieve one extra row to detect another page. Tables with primary keys use those keys as sort tie-breakers. Paging a keyless object or a source changing between requests can produce unstable ordering.
 - Long text has a 64 KiB UTF-8 preview. Binary values include a Base64 preview of up to 1 KiB and a byte count. JSON and JSONB text preserve exact embedded numbers. Typed exports retain precision strings, duplicate column names, SQL NULL markers and preview metadata. Some PostgreSQL extension and composite types remain display-only or unsupported.

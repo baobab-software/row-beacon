@@ -241,6 +241,9 @@ export function WorkspacePage({
         profiles: data.connections,
         workspace: data.workspace,
         sessions: data.activeSessions,
+        engines: data.engines,
+        engineCapabilities: (engine) =>
+          data.engines.find(({ id }) => id === engine)?.capabilities,
         activeId,
         selectConnection,
         openQuery,

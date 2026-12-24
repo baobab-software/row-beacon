@@ -109,7 +109,7 @@ impl ConnectionRecord {
             ssl_mode: self.ssl_mode,
             connection_timeout_ms: self.connection_timeout_ms,
             query_timeout_ms: self.query_timeout_ms,
-            read_only: self.read_only,
+            read_only: self.read_only || self.environment == Environment::Production,
         }
     }
 

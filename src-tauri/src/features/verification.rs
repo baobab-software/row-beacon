@@ -1,5 +1,5 @@
 use crate::core::errors::{AppError, AppResult};
-use crate::database::query::{quote_identifier, validate_identifier};
+use crate::database::query::{SqlDialect, validate_identifier};
 use crate::features::query_library::timestamp;
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
@@ -74,7 +74,7 @@ pub struct Plan {
     pub values: Vec<String>,
 }
 
-pub fn plan(config: &Config) -> AppResult<Plan> {
+pub fn plan(dialect: SqlDialect, config: &Config) -> AppResult<Plan> {
     if config.name.trim().is_empty()
         || config.name.len() > 120
         || config.description.len() > 3000
@@ -93,142 +93,9 @@ pub fn plan(config: &Config) -> AppResult<Plan> {
             "Enter valid rule details and choose a connection.",
         ));
     }
-    validate_identifier(&config.database, "database")?;
-    if let Check::RowCount { minimum, maximum } = config.check {
-        if minimum > maximum || config.permitted_violations != 0 {
-            return Err(AppError::validation(
-                "Use ordered row count bounds and zero permitted violations.",
-            ));
-        }
-        let table = format!(
-            "{}.{}",
-            quote_identifier(&config.schema)?,
-            quote_identifier(&config.table)?
-        );
-        return Ok(Plan {
-            sql: format!(
-                "SELECT evaluated, CASE WHEN evaluated BETWEEN $1::pg_catalog.text::pg_catalog.int8 AND $2::pg_catalog.text::pg_catalog.int8 THEN 0::pg_catalog.int8 ELSE 1::pg_catalog.int8 END, '[]'::pg_catalog.text FROM (SELECT pg_catalog.count(*) AS evaluated FROM ONLY {table}) counts"
-            ),
-            values: vec![minimum.to_string(), maximum.to_string()],
-        });
+    match dialect {
+        SqlDialect::Postgresql => crate::database::adapters::postgres::verification::plan(config),
     }
-    let source = format!(
-        "{}.{}",
-        quote_identifier(&config.schema)?,
-        quote_identifier(&config.table)?
-    );
-    let key = quote_identifier(&config.key_column)?;
-    let column = quote_identifier(&config.column)?;
-    let subject = format!("s.{column}");
-    let mut values = Vec::new();
-    let predicate = match &config.check {
-        Check::RowCount { .. } => unreachable!("handled before row predicates"),
-        Check::Missing => {
-            format!("{subject} IS NULL OR pg_catalog.btrim({subject}::pg_catalog.text) = ''")
-        }
-        Check::Duplicate => format!(
-            "{subject} IS NOT NULL AND pg_catalog.count(*) OVER (PARTITION BY {subject}) > 1"
-        ),
-        Check::Allowed { values: allowed } => {
-            if allowed.is_empty()
-                || allowed.len() > 40
-                || allowed
-                    .iter()
-                    .any(|value| value.len() > 256 || value.contains('\0'))
-            {
-                return Err(AppError::validation(
-                    "Enter between 1 and 40 bounded allowed values.",
-                ));
-            }
-            values = allowed.clone();
-            let parameters = (1..=values.len())
-                .map(|index| format!("${index}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{subject} IS NOT NULL AND {subject}::pg_catalog.text NOT IN ({parameters})")
-        }
-        Check::Range { minimum, maximum } => {
-            if ![minimum, maximum].into_iter().all(|value| {
-                value.len() <= 80
-                    && !value.is_empty()
-                    && value
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'-' | b'.'))
-                    && value.parse::<f64>().is_ok()
-            }) {
-                return Err(AppError::validation("Enter two finite decimal bounds."));
-            }
-            values.extend([minimum.clone(), maximum.clone()]);
-            format!(
-                "{subject} IS NOT NULL AND ({subject}::pg_catalog.numeric = 'NaN'::pg_catalog.numeric OR {subject}::pg_catalog.numeric NOT BETWEEN $1::pg_catalog.text::pg_catalog.numeric AND $2::pg_catalog.text::pg_catalog.numeric)"
-            )
-        }
-        Check::Ordered { other_column } => {
-            format!("{subject} > s.{}", quote_identifier(other_column)?)
-        }
-        Check::Balance {
-            source_total,
-            source_join,
-            related_schema,
-            related_table,
-            related_join,
-            related_amount,
-            related_status,
-            included_status,
-            tolerance,
-        } => {
-            if included_status.is_empty()
-                || included_status.len() > 256
-                || included_status.contains('\0')
-                || tolerance.is_empty()
-                || tolerance.len() > 80
-                || !tolerance.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-                || tolerance.parse::<f64>().is_err()
-            {
-                return Err(AppError::validation(
-                    "Enter an included payment status and a nonnegative decimal tolerance.",
-                ));
-            }
-            let total = quote_identifier(source_total)?;
-            let source_key = quote_identifier(source_join)?;
-            let related = format!(
-                "{}.{}",
-                quote_identifier(related_schema)?,
-                quote_identifier(related_table)?
-            );
-            let related_key = quote_identifier(related_join)?;
-            let amount = quote_identifier(related_amount)?;
-            let status = quote_identifier(related_status)?;
-            values.extend([included_status.clone(), tolerance.clone()]);
-            format!("{subject} IS NOT NULL AND s.{total} IS NOT NULL AND s.{source_key} IS NOT NULL AND (
-              {subject}::pg_catalog.numeric = 'NaN'::pg_catalog.numeric OR
-              pg_catalog.abs(({subject}::pg_catalog.numeric - (s.{total}::pg_catalog.numeric - coalesce(
-                (SELECT pg_catalog.sum(r.{amount}::pg_catalog.numeric) FROM ONLY {related} r
-                WHERE r.{related_key} = s.{source_key} AND r.{status}::pg_catalog.text = $1), 0)))) > $2::pg_catalog.text::pg_catalog.numeric)")
-        }
-        Check::Orphan {
-            related_schema,
-            related_table,
-            related_column,
-        } => {
-            let related = format!(
-                "{}.{}",
-                quote_identifier(related_schema)?,
-                quote_identifier(related_table)?
-            );
-            let related_key = quote_identifier(related_column)?;
-            format!(
-                "{subject} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ONLY {related} r WHERE r.{related_key} = {subject})"
-            )
-        }
-    };
-    let sql = format!(
-        "WITH checks AS MATERIALIZED (SELECT s.{key} AS key, ({predicate}) AS violation FROM ONLY {source} s)
-         SELECT pg_catalog.count(*) AS evaluated, pg_catalog.count(*) FILTER (WHERE violation) AS violations,
-           (SELECT coalesce(pg_catalog.json_agg(pg_catalog.left(key::pg_catalog.text, 257) ORDER BY key), '[]'::pg_catalog.json)::pg_catalog.text
-            FROM (SELECT key FROM checks WHERE violation ORDER BY key LIMIT {SAMPLE_LIMIT}) sample) AS sample
-         FROM checks");
-    Ok(Plan { sql, values })
 }
 
 #[derive(Serialize)]
@@ -289,7 +156,7 @@ pub async fn save(
     enabled: bool,
     archived: bool,
 ) -> AppResult<Rule> {
-    plan(&config)?;
+    plan(SqlDialect::Postgresql, &config)?;
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -906,7 +773,7 @@ pub(crate) mod tests {
         config.check = Check::Allowed {
             values: vec!["settled".to_owned(), "unusual; value".to_owned()],
         };
-        let plan = plan(&config).unwrap();
+        let plan = plan(SqlDialect::Postgresql, &config).unwrap();
         assert!(plan.sql.contains("\"ledger\"\"2026\""));
         assert!(plan.sql.contains("$1, $2"));
         assert!(!plan.sql.contains("unusual; value"));
@@ -986,7 +853,7 @@ pub(crate) mod tests {
                 truncated: false,
                 outcome: "failed".to_owned(),
                 elapsed_ms: 1,
-                sql: plan(&config).unwrap().sql,
+                sql: plan(SqlDialect::Postgresql, &config).unwrap().sql,
             }),
             None,
         )

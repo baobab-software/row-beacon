@@ -54,6 +54,10 @@ impl ConnectionService {
         lock.lock_owned().await
     }
 
+    pub fn engine_definition(&self, engine: Engine) -> EngineDefinition {
+        self.registry.definition(engine)
+    }
+
     pub fn engine_definitions(&self) -> Vec<EngineDefinition> {
         self.registry.definitions()
     }
@@ -86,12 +90,15 @@ impl ConnectionService {
         workspace_id: &str,
         mut input: ConnectionInput,
     ) -> AppResult<ConnectionProfile> {
-        if !self.registry.is_available(input.config.engine) {
-            return Err(AppError::unsupported_engine());
-        }
+        let adapter = self.registry.adapter(input.config.engine)?;
 
         if input.environment == crate::database::model::Environment::Production {
             input.config.read_only = true;
+        }
+        if input.config.read_only && !adapter.capabilities().supports_read_only_sessions {
+            return Err(AppError::validation(
+                "This database engine cannot enforce read-only sessions.",
+            ));
         }
         let validated = validation::validate_profile(
             &input.name,
@@ -100,6 +107,8 @@ impl ConnectionService {
             input.color.as_deref(),
             input.description.as_deref(),
         )?;
+
+        adapter.validate(&input.config)?;
 
         let id = input
             .id

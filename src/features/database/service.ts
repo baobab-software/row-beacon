@@ -102,8 +102,8 @@ export const databaseService = {
       schema: table.schema,
       table: table.name,
     }),
-  requiresConfirmation: (sql: string, explain: boolean) =>
-    invoke<boolean>("query_needs_confirmation", { sql, explain }),
+  requiresConfirmation: (id: string, sql: string, explain: boolean) =>
+    invoke<boolean>("query_needs_confirmation", { id, sql, explain }),
   run: (input: QueryInput) => invoke<QueryOutput>("run_query", { input }),
   stop: (operationId: string) => invoke<boolean>("stop_query", { operationId }),
   transaction: (
