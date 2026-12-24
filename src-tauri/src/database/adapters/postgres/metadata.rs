@@ -1,9 +1,13 @@
 use super::{connection::PostgresConnection, errors, values::decode_row};
 use crate::core::errors::{AppError, AppResult, ErrorCode};
+use crate::database::schema_graph::*;
 use crate::database::{metadata::*, model::Engine, query::SqlDialect, values::*};
 use futures_util::TryStreamExt;
 use sqlx::{Column, Executor, Postgres, QueryBuilder, Row, TypeInfo, postgres::PgRow};
-use std::time::Instant;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 const USER_SCHEMA: &str = "n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'";
 const RELATION_KIND: &str = "CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized_view'
@@ -77,16 +81,16 @@ pub(super) async fn list_objects(
         .collect()
 }
 
-const CONSTRAINTS: &str = "SELECT con.conname::text AS name, con.contype::text AS kind,
+const CONSTRAINT_FIELDS: &str = " con.conname::text AS name, con.contype::text AS kind,
     src.nspname::text AS source_schema, c.relname::text AS source_table,
     dst.nspname::text AS target_schema, d.relname::text AS target_table,
     ARRAY(SELECT a.attname::text FROM unnest(con.conkey) WITH ORDINALITY AS k(num, pos)
       JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.num ORDER BY k.pos) AS columns,
     ARRAY(SELECT a.attname::text FROM unnest(con.confkey) WITH ORDINALITY AS k(num, pos)
       JOIN pg_catalog.pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.num ORDER BY k.pos) AS target_columns,
-    pg_get_constraintdef(con.oid, true) AS definition,
-    con.confupdtype::text AS update_action, con.confdeltype::text AS delete_action
-    FROM pg_catalog.pg_constraint con
+    con.confupdtype::text AS update_action, con.confdeltype::text AS delete_action";
+
+const CONSTRAINT_TABLES: &str = "FROM pg_catalog.pg_constraint con
     JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
     JOIN pg_catalog.pg_namespace src ON src.oid = c.relnamespace
     LEFT JOIN pg_catalog.pg_class d ON d.oid = con.confrelid
@@ -133,10 +137,245 @@ pub(super) async fn list_relationships(
     schema: Option<&str>,
 ) -> AppResult<Vec<ForeignKeyRelationship>> {
     let pool = connection.pool_for(Some(database)).await?;
-    let rows = sqlx::query(&format!("{CONSTRAINTS} WHERE con.contype = 'f' AND ($1::text IS NULL OR src.nspname = $1)
+    let rows = sqlx::query(&format!("SELECT {CONSTRAINT_FIELDS} {CONSTRAINT_TABLES} WHERE con.contype = 'f' AND ($1::text IS NULL OR src.nspname = $1)
         AND has_schema_privilege(src.oid, 'USAGE') ORDER BY src.nspname, c.relname, con.conname LIMIT 5000"))
         .bind(schema).fetch_all(&pool).await.map_err(errors::query)?;
     Ok(rows.iter().map(relationship).collect())
+}
+
+const MAX_GRAPH_TABLES: i64 = 500;
+const MAX_GRAPH_COLUMNS: i64 = 20_000;
+const MAX_GRAPH_CONSTRAINTS: i64 = 5_000;
+
+fn check_graph_limit(count: usize, limit: i64, item: &str) -> AppResult<()> {
+    if count > limit as usize {
+        return Err(AppError::validation(format!(
+            "Schema graph exceeds the limit of {limit} {item}. Select a smaller schema."
+        )));
+    }
+    Ok(())
+}
+
+fn graph_object(database: &str, schema: String, name: String, kind: &str) -> AppResult<ObjectRef> {
+    Ok(ObjectRef {
+        engine: Engine::Postgresql,
+        database: database.to_owned(),
+        schema,
+        name,
+        kind: ObjectKind::from_str(kind).ok_or_else(AppError::internal)?,
+    })
+}
+
+pub(super) async fn schema_graph(
+    connection: &PostgresConnection,
+    database: &str,
+    schema: Option<&str>,
+) -> AppResult<SchemaGraph> {
+    let pool = connection.pool_for(Some(database)).await?;
+    let mut tx = pool.begin().await.map_err(errors::query)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(errors::query)?;
+    sqlx::query("SET LOCAL search_path = pg_catalog")
+        .execute(&mut *tx)
+        .await
+        .map_err(errors::query)?;
+
+    let (database, captured_at): (String, chrono::DateTime<chrono::Utc>) =
+        sqlx::query_as("SELECT current_database()::text, statement_timestamp()")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(errors::query)?;
+    let rows = sqlx::query(&format!(
+        "SELECT c.oid, n.nspname::text AS schema, c.relname::text AS name, {RELATION_KIND} AS kind
+         FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE c.relkind IN ('r', 'p', 'f') AND ($1::text = n.nspname OR ($1 IS NULL AND {USER_SCHEMA}))
+           AND has_schema_privilege(n.oid, 'USAGE')
+         ORDER BY n.nspname, c.relname LIMIT $2"
+    ))
+    .bind(schema)
+    .bind(MAX_GRAPH_TABLES + 1)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(errors::query)?;
+    check_graph_limit(rows.len(), MAX_GRAPH_TABLES, "tables")?;
+
+    let mut tables = Vec::with_capacity(rows.len());
+    let mut table_ids = Vec::with_capacity(rows.len());
+    let mut table_indexes = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let oid: sqlx::postgres::types::Oid = row.get("oid");
+        table_ids.push(oid);
+        table_indexes.insert(oid, tables.len());
+        tables.push(SchemaTable {
+            object: graph_object(
+                &database,
+                row.get("schema"),
+                row.get("name"),
+                row.get("kind"),
+            )?,
+            columns: Vec::new(),
+            keys: Vec::new(),
+        });
+    }
+
+    let mut relationships = Vec::new();
+    if !table_ids.is_empty() {
+        let columns = sqlx::query(
+            "SELECT a.attrelid, a.attname::text AS name, format_type(a.atttypid, a.atttypmod) AS datatype,
+                    NOT (a.attnotnull OR t.typnotnull) AS nullable
+             FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+             WHERE a.attrelid = ANY($1) AND a.attnum > 0 AND NOT a.attisdropped
+             ORDER BY a.attrelid, a.attnum LIMIT $2",
+        )
+        .bind(&table_ids)
+        .bind(MAX_GRAPH_COLUMNS + 1)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(errors::query)?;
+        check_graph_limit(columns.len(), MAX_GRAPH_COLUMNS, "columns")?;
+        for row in columns {
+            let oid: sqlx::postgres::types::Oid = row.get("attrelid");
+            tables[table_indexes[&oid]].columns.push(SchemaColumn {
+                name: row.get("name"),
+                data_type: row.get("datatype"),
+                nullable: row.get("nullable"),
+            });
+        }
+
+        // PostgreSQL 18 added conenforced. Older versions lack a NOT ENFORCED
+        // declaration, but disabled or replica-only triggers still warrant uncertainty.
+        let constraints = sqlx::query(&format!(
+            "SELECT {CONSTRAINT_FIELDS}, con.conrelid, con.convalidated,
+                    (to_jsonb(con)->>'conenforced')::boolean AS enforced,
+                    COALESCE((to_jsonb(con)->>'conperiod')::boolean, false) AS temporal,
+                    con.confmatchtype::text AS match_type,
+                    (SELECT count(*) FROM pg_catalog.pg_attribute a
+                     JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+                     WHERE a.attrelid = con.conrelid AND a.attnum = ANY(con.conkey)
+                       AND NOT (a.attnotnull OR t.typnotnull)) AS nullable_columns,
+                    EXISTS (SELECT FROM pg_catalog.pg_trigger t WHERE t.tgconstraint = con.oid
+                            AND t.tgenabled IN ('D', 'R')) AS inactive_triggers,
+                    c.relkind::text AS source_kind, d.relkind::text AS target_kind
+             {CONSTRAINT_TABLES}
+             WHERE (con.contype IN ('p', 'u') AND con.conrelid = ANY($1))
+                OR (con.contype = 'f' AND (con.conrelid = ANY($1) OR con.confrelid = ANY($1))
+                    AND has_schema_privilege(src.oid, 'USAGE') AND has_schema_privilege(dst.oid, 'USAGE'))
+             ORDER BY src.nspname, c.relname, con.conname LIMIT $2"
+        ))
+        .bind(&table_ids)
+        .bind(MAX_GRAPH_CONSTRAINTS + 1)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(errors::query)?;
+        check_graph_limit(constraints.len(), MAX_GRAPH_CONSTRAINTS, "constraints")?;
+
+        for row in constraints {
+            let kind: &str = row.get("kind");
+            if kind == "f" {
+                relationships.push(graph_relationship(&database, &row)?);
+                continue;
+            }
+            let oid: sqlx::postgres::types::Oid = row.get("conrelid");
+            tables[table_indexes[&oid]].keys.push(SchemaKey {
+                name: row.get("name"),
+                kind: if kind == "p" {
+                    SchemaKeyKind::PrimaryKey
+                } else {
+                    SchemaKeyKind::Unique
+                },
+                columns: row.get("columns"),
+            });
+        }
+    }
+
+    // Cap rendered nodes as well as full metadata tables. A heavily referenced
+    // cross-schema table can otherwise introduce thousands of external stubs.
+    let nodes: HashSet<_> = tables
+        .iter()
+        .map(|table| &table.object)
+        .chain(
+            relationships
+                .iter()
+                .flat_map(|edge| [&edge.source, &edge.target]),
+        )
+        .collect();
+    check_graph_limit(
+        nodes.len(),
+        MAX_GRAPH_TABLES,
+        "tables and referenced endpoints",
+    )?;
+    tx.commit().await.map_err(errors::query)?;
+    Ok(SchemaGraph {
+        engine: Engine::Postgresql,
+        database,
+        schema: schema.map(str::to_owned),
+        captured_at: captured_at.to_rfc3339(),
+        tables,
+        relationships,
+    })
+}
+
+fn graph_relationship(database: &str, row: &PgRow) -> AppResult<SchemaRelationship> {
+    let object_kind = |relkind: &str| {
+        if relkind == "f" {
+            "foreign_table"
+        } else {
+            "table"
+        }
+    };
+    let source_columns: Vec<String> = row.get("columns");
+    let target_columns: Vec<String> = row.get("target_columns");
+    if source_columns.len() != target_columns.len() || source_columns.is_empty() {
+        return Err(AppError::internal());
+    }
+    let enforcement = if row.get::<Option<bool>, _>("enforced") == Some(false) {
+        RelationshipEnforcement::NotEnforced
+    } else if row.get("inactive_triggers") {
+        RelationshipEnforcement::Unknown
+    } else {
+        RelationshipEnforcement::Configured
+    };
+    let validated = row.get::<bool, _>("convalidated");
+    let nullable_columns = row.get::<i64, _>("nullable_columns") as usize;
+    let cardinality = if enforcement != RelationshipEnforcement::Configured
+        || !validated
+        || row.get::<bool, _>("temporal")
+    {
+        RelationshipCardinality::Unknown
+    } else {
+        match row.get::<&str, _>("match_type") {
+            "s" if nullable_columns > 0 => RelationshipCardinality::ZeroOrOne,
+            "f" if nullable_columns == source_columns.len() => RelationshipCardinality::ZeroOrOne,
+            "s" | "f" => RelationshipCardinality::ExactlyOne,
+            _ => RelationshipCardinality::Unknown,
+        }
+    };
+    Ok(SchemaRelationship {
+        name: row.get("name"),
+        source: graph_object(
+            database,
+            row.get("source_schema"),
+            row.get("source_table"),
+            object_kind(row.get("source_kind")),
+        )?,
+        target: graph_object(
+            database,
+            row.get("target_schema"),
+            row.get("target_table"),
+            object_kind(row.get("target_kind")),
+        )?,
+        columns: source_columns
+            .into_iter()
+            .zip(target_columns)
+            .map(|(source, target)| SchemaColumnPair { source, target })
+            .collect(),
+        origin: RelationshipOrigin::Declared,
+        enforcement,
+        validated: Some(validated),
+        cardinality,
+    })
 }
 
 pub(super) async fn describe_table(
@@ -181,7 +420,8 @@ pub(super) async fn describe_table(
             numeric_scale: r.get("scale"), comment: r.get("comment"),
         }).collect();
     let constraint_rows = sqlx::query(&format!(
-        "{CONSTRAINTS} WHERE con.conrelid = $1 OR con.confrelid = $1 ORDER BY con.conname"
+        "SELECT {CONSTRAINT_FIELDS}, pg_get_constraintdef(con.oid, true) AS definition
+        {CONSTRAINT_TABLES} WHERE con.conrelid = $1 OR con.confrelid = $1 ORDER BY con.conname"
     ))
     .bind(oid)
     .fetch_all(&pool)

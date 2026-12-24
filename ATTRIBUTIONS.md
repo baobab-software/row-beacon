@@ -6,3 +6,6 @@ RowBeacon uses third-party software, including Tauri, React, TypeScript, Vite an
 - **printpdf** renders PDF reports. **zip** reads and writes evidence bundle archives. **sha2** and **hex** provide SHA-256 hashing. See `src-tauri/Cargo.lock` for versions and upstream license terms.
 
 This file is an initial inventory, not a completed dependency or asset license audit. Before distributing installers, review all bundled dependencies and assets, include required notices and provide corresponding source as required by applicable licenses.
+
+- **React Flow** (`@xyflow/react`) provides ERD rendering and interaction under the MIT License. Copyright webkid GmbH.
+- **pdf-lib** creates local PDF diagram exports under the MIT License. Copyright Andrew Dillon.

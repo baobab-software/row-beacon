@@ -251,6 +251,70 @@ pub fn cancel_export(jobs: State<'_, Exports>, id: String) -> AppResult<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiagramFormat {
+    Svg,
+    Png,
+    Pdf,
+    Json,
+    Mermaid,
+}
+
+#[tauri::command]
+pub async fn export_schema_diagram(
+    app: AppHandle,
+    format: DiagramFormat,
+    encoded: String,
+) -> AppResult<bool> {
+    use base64::Engine as _;
+    const MAX_ENCODED: usize = 32 * 1024 * 1024;
+    if encoded.len() > MAX_ENCODED {
+        return Err(AppError::validation(
+            "The diagram export exceeds the file size limit.",
+        ));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| AppError::validation("The diagram export is invalid."))?;
+    let (extension, prefix): (&str, &[u8]) = match format {
+        DiagramFormat::Svg => ("svg", b"<svg "),
+        DiagramFormat::Png => ("png", b"\x89PNG\r\n\x1a\n"),
+        DiagramFormat::Pdf => ("pdf", b"%PDF-"),
+        DiagramFormat::Json => ("json", b"{"),
+        DiagramFormat::Mermaid => ("mmd", b"flowchart LR"),
+    };
+    if !bytes.starts_with(prefix) {
+        return Err(AppError::validation(
+            "The diagram does not match the selected file format.",
+        ));
+    }
+    let (send, receive) = oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name(format!("rowbeacon-erd.{extension}"))
+        .add_filter(extension.to_ascii_uppercase(), &[extension])
+        .save_file(move |path| {
+            let _ = send.send(path);
+        });
+    let Some(path) = receive.await.map_err(|_| AppError::internal())? else {
+        return Ok(false);
+    };
+    let path = path
+        .into_path()
+        .map_err(|_| AppError::validation("Choose a local export destination."))?;
+    tokio::task::spawn_blocking(move || crate::features::evidence::write_atomic(&path, &bytes))
+        .await
+        .map_err(|_| AppError::internal())?
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::ExportFailed,
+                "Could not write the diagram export.",
+            )
+        })?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

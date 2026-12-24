@@ -40,6 +40,7 @@ export const workspaceRoutes = [
     icon: Table2,
     group: "Workspace",
   },
+  { path: "/erd", label: "ERD", icon: Workflow, group: "Workspace" },
   {
     path: "/investigations",
     label: "Investigations",

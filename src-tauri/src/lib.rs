@@ -203,6 +203,9 @@ pub fn run() {
             commands::query::list_schemas,
             commands::query::describe_table,
             commands::query::list_relationships,
+            commands::query::get_schema_graph,
+            commands::export::export_schema_diagram,
+            commands::evidence::evidence_capture_schema_diagram,
             commands::query::query_needs_confirmation,
             commands::query::query_transaction,
             commands::query::saved_queries,
@@ -280,4 +283,43 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 #[cfg(not(test))]
 fn app_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
+}
+
+#[cfg(test)]
+mod tests {
+    use tauri::ipc::Origin;
+
+    #[test]
+    fn erd_commands_are_allowed_only_from_the_local_main_window() {
+        let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        let authority = context.runtime_authority_mut();
+        let remote = Origin::Remote {
+            url: "https://example.test".parse().unwrap(),
+        };
+
+        for command in [
+            "get_schema_graph",
+            "export_schema_diagram",
+            "evidence_capture_schema_diagram",
+        ] {
+            assert!(
+                authority
+                    .resolve_access(command, "main", "main", &Origin::Local)
+                    .is_some(),
+                "{command} must be callable from the local main window"
+            );
+            assert!(
+                authority
+                    .resolve_access(command, "secondary", "secondary", &Origin::Local)
+                    .is_none(),
+                "{command} must be denied to other windows"
+            );
+            assert!(
+                authority
+                    .resolve_access(command, "main", "main", &remote)
+                    .is_none(),
+                "{command} must be denied to remote origins"
+            );
+        }
+    }
 }

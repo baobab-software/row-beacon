@@ -18,6 +18,7 @@
         "minWidth": 400,
         "minHeight": 320,
         "decorations": false,
+        "devtools": false,
         "resizable": true,
         "minimizable": true,
         "maximizable": true,

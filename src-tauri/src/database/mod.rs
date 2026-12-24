@@ -5,5 +5,6 @@ pub mod metadata;
 pub mod model;
 pub mod query;
 pub mod registry;
+pub mod schema_graph;
 pub mod session_manager;
 pub mod values;

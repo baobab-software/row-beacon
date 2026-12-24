@@ -49,6 +49,7 @@ const ReportsPage = lazy(() => import("../reports/ReportsPage"));
 const BundlesPage = lazy(() => import("../bundles/BundlesPage"));
 const StoragePage = lazy(() => import("../evidence/StoragePage"));
 const SqlEditorPage = lazy(() => import("../sql-editor/SqlEditorPage"));
+const ErdPage = lazy(() => import("../erd/ErdPage"));
 const DataExplorerPage = lazy(
   () => import("../data-explorer/DataExplorerPage"),
 );
@@ -303,7 +304,12 @@ export function WorkspacePage({
               <SqlEditorPage visible={showEditor} openQuery={requestedQuery} />
             </div>
           )}
-          {route.path === "/data-explorer" && <DataExplorerPage />}
+          {route.path === "/data-explorer" && (
+            <DataExplorerPage key={data.workspace.id} />
+          )}
+          {route.path === "/erd" && (
+            <ErdPage key={data.workspace.id} theme={theme} />
+          )}
           {route.path === "/investigations" && <InvestigationsPage />}
           {route.path === "/collaboration" && <CollaborationPage auth={auth} />}
           {route.path === "/automation" && (

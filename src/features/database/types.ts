@@ -116,6 +116,7 @@ export interface EngineCapabilities {
   supportsInvestigations: boolean;
   supportsVerification: boolean;
   supportsAutomation: boolean;
+  supportsSchemaGraph: boolean;
 }
 
 export interface EngineDefinition {
@@ -263,6 +264,37 @@ export interface TransactionStatus {
   database: string | null;
   readOnly: boolean;
   aborted: boolean;
+}
+
+export interface SchemaGraphObject {
+  engine: Engine;
+  database: string;
+  schema: string;
+  name: string;
+  kind: string;
+}
+
+export interface SchemaGraphCapture {
+  connectionId: string;
+  engine: Engine;
+  database: string;
+  schema: string | null;
+  capturedAt: string;
+  tables: {
+    object: SchemaGraphObject;
+    columns: { name: string; dataType: string; nullable: boolean }[];
+    keys: { name: string; kind: "primary_key" | "unique"; columns: string[] }[];
+  }[];
+  relationships: {
+    name: string;
+    source: SchemaGraphObject;
+    target: SchemaGraphObject;
+    columns: { source: string; target: string }[];
+    origin: "declared" | "inferred" | "user_defined" | "unknown";
+    enforcement: "configured" | "not_enforced" | "unknown";
+    validated: boolean | null;
+    cardinality: "exactly_one" | "zero_or_one" | "unknown";
+  }[];
 }
 
 export interface TableStructure {

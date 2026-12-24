@@ -16,6 +16,7 @@ pub struct EngineCapabilities {
     pub supports_investigations: bool,
     pub supports_verification: bool,
     pub supports_automation: bool,
+    pub supports_schema_graph: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]

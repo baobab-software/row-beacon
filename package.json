@@ -14,7 +14,8 @@
     "prepare": "node .husky/install.mjs",
     "lint": "eslint src vite.config.ts eslint.config.mjs .husky/install.mjs --max-warnings 0",
     "format": "prettier --write src index.html vite.config.ts tsconfig.json tsconfig.node.json package.json eslint.config.mjs .prettierrc.json .husky/install.mjs",
-    "format:check": "prettier --check src index.html vite.config.ts tsconfig.json tsconfig.node.json package.json eslint.config.mjs .prettierrc.json .husky/install.mjs"
+    "format:check": "prettier --check src index.html vite.config.ts tsconfig.json tsconfig.node.json package.json eslint.config.mjs .prettierrc.json .husky/install.mjs",
+    "test:ui": "playwright test"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",
@@ -28,13 +29,16 @@
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-opener": "^2",
+    "@xyflow/react": "^13.1.0",
     "devicon": "^2.18.0",
     "lucide-react": "^1.75.0",
+    "pdf-lib": "^1.17.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.3.3",
     "@tauri-apps/cli": "^2",
     "@types/react": "^19.1.8",

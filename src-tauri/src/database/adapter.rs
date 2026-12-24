@@ -1,10 +1,11 @@
-use crate::core::errors::{AppError, AppResult};
+use crate::core::errors::{AppError, AppResult, ErrorCode};
 use crate::database::capabilities::EngineCapabilities;
 use crate::database::metadata::{
     BrowseResult, ForeignKeyRelationship, ObjectSummary, TableBrowseRequest, TableStructure,
 };
 use crate::database::model::{ConnectionConfig, Engine, ServerInfo};
 use crate::database::query::{QueryRequest, QueryResult, SqlDialect, TransactionStatus};
+use crate::database::schema_graph::SchemaGraph;
 use async_trait::async_trait;
 use serde::Serialize;
 use std::sync::Arc;
@@ -110,6 +111,12 @@ pub trait DatabaseConnection: Send + Sync {
         database: &str,
         schema: Option<&str>,
     ) -> AppResult<Vec<ForeignKeyRelationship>>;
+    async fn schema_graph(&self, _database: &str, _schema: Option<&str>) -> AppResult<SchemaGraph> {
+        Err(AppError::new(
+            ErrorCode::UnsupportedEngine,
+            "This database engine does not support schema graphs.",
+        ))
+    }
     async fn browse_table(&self, request: &TableBrowseRequest) -> AppResult<BrowseResult>;
 }
 
