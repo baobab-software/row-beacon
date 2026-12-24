@@ -7,6 +7,7 @@ use crate::database::metadata::{
 use crate::database::query::{
     QueryProvenance, QueryRequest, QueryResult, TransactionStatus, validate_identifier,
 };
+use crate::database::schema_graph::SchemaGraphCapture;
 use crate::features::query_library::{self, HistoryEntry, HistoryPreferences, SavedQuery};
 use serde::Deserialize;
 use std::collections::{HashMap, hash_map::Entry};
@@ -205,6 +206,51 @@ pub async fn list_relationships(
         .await?
         .list_relationships(&database, schema.as_deref())
         .await
+}
+
+#[tauri::command]
+pub async fn get_schema_graph(
+    state: State<'_, AppState>,
+    jobs: State<'_, RunningQueries>,
+    operation_id: Option<String>,
+    id: String,
+    database: String,
+    schema: Option<String>,
+) -> AppResult<SchemaGraphCapture> {
+    validate_identifier(&database, "database")?;
+    if let Some(schema) = &schema {
+        validate_identifier(schema, "schema")?;
+    }
+    let services = state.services()?;
+    let workspace = services.active_workspace_id().await?;
+    let capture = async {
+        services
+            .connections
+            .live_connection(&workspace, &id)
+            .await?
+            .schema_graph(&database, schema.as_deref())
+            .await
+    };
+    let graph = if let Some(operation_id) = operation_id {
+        if uuid::Uuid::parse_str(&operation_id).is_err() {
+            return Err(AppError::validation("Invalid schema capture operation."));
+        }
+        let job = jobs.register_pending(&operation_id, workspace.clone())?;
+        tokio::select! {
+            result = capture => result?,
+            () = async {
+                while !job.cancellation_requested() {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            } => return Err(AppError::new(ErrorCode::QueryCancelled, "Schema capture cancelled.")),
+        }
+    } else {
+        capture.await?
+    };
+    Ok(SchemaGraphCapture {
+        connection_id: id,
+        graph,
+    })
 }
 
 #[tauri::command]

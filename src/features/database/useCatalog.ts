@@ -11,12 +11,18 @@ interface Load<T> {
 
 export function useCatalog(
   enabled = true,
-  { relationsOnly = false }: { relationsOnly?: boolean } = {},
+  {
+    relationsOnly = false,
+    initialDatabase,
+  }: { relationsOnly?: boolean; initialDatabase?: string } = {},
 ) {
-  const { profiles, activeId, selectConnection, refresh, sessions } =
+  const { profiles, engines, activeId, selectConnection, refresh, sessions } =
     useDatabaseWorkspace();
   const profile = profiles.find(({ id }) => id === activeId);
   const id = profile?.id ?? "";
+  const capabilities = engines.find(
+    ({ id }) => id === profile?.config.engine,
+  )?.capabilities;
   const session = sessions.find((item) => item.connectionId === id);
   const [choice, setChoice] = useState({ key: "", database: "" });
   const [version, setVersion] = useState(0);
@@ -36,7 +42,11 @@ export function useCatalog(
   const database =
     choice.key === connectionKey
       ? choice.database
-      : session?.databaseName || profile?.config.database || databases[0] || "";
+      : initialDatabase ||
+        session?.databaseName ||
+        profile?.config.database ||
+        databases[0] ||
+        "";
   const catalogKey = JSON.stringify([
     connectionKey,
     database,
@@ -143,6 +153,7 @@ export function useCatalog(
   return {
     profile,
     profiles,
+    capabilities,
     connected,
     opening: opening === id,
     selectConnection: (next: string) => void open(next),

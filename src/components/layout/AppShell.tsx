@@ -72,7 +72,7 @@ export function AppShell({
           ref={content}
           tabIndex={0}
           aria-label={`${route.label} content`}
-          className={`@container min-w-0 rounded-2xl border border-workspace-border bg-workspace-panel focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-workspace-emerald ${route.path === "/ask-data" ? "flex min-h-0 flex-col overflow-hidden" : "overflow-y-auto p-4 lg:p-5"}`}
+          className={`@container min-w-0 rounded-2xl border border-workspace-border bg-workspace-panel focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-workspace-emerald ${route.path === "/ask-data" ? "flex min-h-0 flex-col overflow-hidden" : route.path === "/erd" ? "flex min-h-0 flex-col overflow-auto p-3" : "overflow-y-auto p-4 lg:p-5"}`}
         >
           {children}
         </main>

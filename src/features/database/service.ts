@@ -17,6 +17,7 @@ import type {
   QueryHistoryEntry,
   QueryInput,
   QueryOutput,
+  SchemaGraphCapture,
   SessionInfo,
   SessionStatus,
   TestConnectionResult,
@@ -79,6 +80,18 @@ export const databaseService = {
       database,
       schema,
       relationsOnly,
+    }),
+  schemaGraph: (
+    id: string,
+    database: string,
+    schema?: string,
+    operationId?: string,
+  ) =>
+    invoke<SchemaGraphCapture>("get_schema_graph", {
+      id,
+      database,
+      schema,
+      operationId,
     }),
   preview: (
     id: string,

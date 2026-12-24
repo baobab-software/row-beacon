@@ -29,3 +29,7 @@ dist-ssr
 *.sw?
 keys.txt
 /keys.txt
+
+# Browser test artifacts
+/playwright-report/
+/test-results/

@@ -303,3 +303,20 @@ pub async fn evidence_storage_usage(state: State<'_, AppState>) -> AppResult<Sto
     )
     .await
 }
+
+#[tauri::command]
+pub async fn evidence_capture_schema_diagram(
+    state: State<'_, AppState>,
+    investigation_id: String,
+    snapshot: crate::database::schema_graph::SchemaGraphCapture,
+) -> AppResult<EvidenceItem> {
+    let (services, workspace) = context(&state).await?;
+    evidence::capture_schema_diagram(
+        services.storage.pool(),
+        services.storage.data_dir(),
+        &workspace,
+        &investigation_id,
+        snapshot,
+    )
+    .await
+}

@@ -14,6 +14,14 @@ The adapter exposes catalog objects, constraints and foreign-key column pairs fo
 
 Query responses carry an execution ID, connection environment, database and schema context, timestamps, statement results and bounded typed cells. Independently submitted queries use separate physical execution contexts. An explicit transaction uses a dedicated PostgreSQL connection and serializes operations on that connection. Cancellation uses `pg_cancel_backend` from a separate same-role connection while the execution is registered. The editor never runs SQL when a saved query or history entry opens.
 
+## Schema graph capture
+
+The workspace-scoped `get_schema_graph` command uses the active PostgreSQL connection to read catalog metadata in a read-only transaction. It captures either one schema or all accessible user schemas in a database. The response carries the connection profile ID, engine, database, schema scope and capture time. Other engines report schema graph support as unavailable through `supportsSchemaGraph`.
+
+Captures include tables, column types and nullability, ordered primary and unique constraints, and declared foreign keys. Foreign keys preserve their source and target column order. A schema capture includes both incoming and outgoing cross-schema references when the role has access to both schemas. The external endpoint retains its object identity and its column pairs. The capture includes full table metadata for objects within the selected scope.
+
+The enforcement status describes the catalog declaration. Validation is reported separately. Ordinary, validated foreign keys with enforcement configured report the source-to-target bounds based on match type and nullability. Other relationships report unknown cardinality. The payload contains no row values, default expressions, connection URLs or credentials. The command rejects captures above 500 tables and referenced endpoints, 20,000 columns or 5,000 constraints so it cannot return a silently truncated graph.
+
 ## Local migrations
 
 - **0001** creates workspaces, connection profiles, connection history and scoped settings.

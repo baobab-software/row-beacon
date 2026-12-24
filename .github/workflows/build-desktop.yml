@@ -58,6 +58,12 @@ jobs:
       - run: npm run format:check
       - run: npm run build
       - run: npm test
+      - name: Install Chromium for the UI tests
+        if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium
+      - name: Verify ERD interactions and export formats
+        if: runner.os == 'Linux'
+        run: npm run test:ui
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Build desktop installers
         env:

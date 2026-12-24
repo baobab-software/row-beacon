@@ -11,6 +11,7 @@ export function DatabaseSelectors({
   labels = false,
   allowSchema = true,
   allSchemas = false,
+  schemaLabel = "Schema",
   disabled = false,
   connectionRef,
 }: {
@@ -20,6 +21,7 @@ export function DatabaseSelectors({
   labels?: boolean;
   allowSchema?: boolean;
   allSchemas?: boolean;
+  schemaLabel?: string;
   disabled?: boolean;
   connectionRef?: React.Ref<HTMLButtonElement>;
 }) {
@@ -68,7 +70,7 @@ export function DatabaseSelectors({
         </WorkspaceSelect>
       </label>
       <label className="grid min-w-0 gap-1 text-xs text-workspace-secondary">
-        <span className={labels ? "" : "sr-only"}>Schema</span>
+        <span className={labels ? "" : "sr-only"}>{schemaLabel}</span>
         <WorkspaceSelect
           icon={Layers}
           value={schema}

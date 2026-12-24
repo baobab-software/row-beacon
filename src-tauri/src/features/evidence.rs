@@ -2414,6 +2414,71 @@ pub async fn capture_verification_result(
     .await
 }
 
+pub async fn capture_schema_diagram(
+    pool: &SqlitePool,
+    data_dir: &Path,
+    workspace: &str,
+    investigation_id: &str,
+    snapshot: crate::database::schema_graph::SchemaGraphCapture,
+) -> AppResult<EvidenceItem> {
+    let case = crate::features::investigations::get(pool, workspace, investigation_id).await?;
+    if case.connection_id.as_deref() != Some(snapshot.connection_id.as_str())
+        || case.status == "archived"
+    {
+        return Err(AppError::validation(
+            "Choose an active investigation on this connection.",
+        ));
+    }
+    let now = timestamp();
+    let graph = &snapshot.graph;
+    let bytes = canonical_bytes(&json!({
+        "evidenceType": "relationship_metadata",
+        "formatVersion": FORMAT_VERSION,
+        "capturedAt": now,
+        "provenance": {
+            "kind": "captured_by_rowbeacon",
+            "connectionId": snapshot.connection_id,
+            "engine": graph.engine,
+            "database": graph.database,
+            "schema": graph.schema,
+            "metadataCapturedAt": graph.captured_at,
+        },
+        "content": { "schemaGraph": graph }
+    }))?;
+    store_evidence(
+        pool,
+        data_dir,
+        workspace,
+        NewEvidence {
+            investigation_id: Some(investigation_id.into()),
+            evidence_type: EvidenceType::RelationshipMetadata,
+            title: "Entity relationship diagram".into(),
+            description: "Schema-only catalog snapshot.".into(),
+            provenance_kind: ProvenanceKind::CapturedByRowbeacon,
+            connection_id: Some(snapshot.connection_id),
+            source_database: Some(graph.database.clone()),
+            source_schema: graph.schema.clone(),
+            source_object: None,
+            source_records: None,
+            query_execution_id: None,
+            verification_execution_id: None,
+            rule_version: None,
+            capture_method: "schema_diagram".into(),
+            captured_at: now,
+            source_event_at: Some(graph.captured_at.clone()),
+            record_count: graph.tables.len() as i64,
+            sensitivity: Sensitivity::Internal,
+            redaction_status: RedactionStatus::NotApplicable,
+            redaction_method: None,
+            truncation_status: TruncationStatus::Complete,
+            derived_from: None,
+            media_type: "application/json".into(),
+            bytes,
+        },
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2458,6 +2523,83 @@ mod tests {
         .await
         .unwrap();
         (dir, storage, workspace, investigation.id)
+    }
+
+    #[tokio::test]
+    async fn schema_diagram_revisions_preserve_provenance_and_integrity() {
+        use crate::database::{
+            model::Engine,
+            schema_graph::{SchemaGraph, SchemaGraphCapture},
+        };
+        let (_dir, storage, workspace, investigation) = fixture().await;
+        let snapshot = || SchemaGraphCapture {
+            connection_id: "conn-1".to_owned(),
+            graph: SchemaGraph {
+                engine: Engine::Postgresql,
+                database: "fixture".to_owned(),
+                schema: Some("public".to_owned()),
+                captured_at: "2026-01-01T00:00:00Z".to_owned(),
+                tables: vec![],
+                relationships: vec![],
+            },
+        };
+        let first = capture_schema_diagram(
+            storage.pool(),
+            storage.data_dir(),
+            &workspace,
+            &investigation,
+            snapshot(),
+        )
+        .await
+        .unwrap();
+        let mut revised = snapshot();
+        revised.graph.captured_at = "2026-01-02T00:00:00Z".to_owned();
+        let second = capture_schema_diagram(
+            storage.pool(),
+            storage.data_dir(),
+            &workspace,
+            &investigation,
+            revised,
+        )
+        .await
+        .unwrap();
+        assert_ne!(first.id, second.id);
+        assert_ne!(first.content_hash, second.content_hash);
+        assert_eq!(first.evidence_type, EvidenceType::RelationshipMetadata);
+        let report = check_integrity(
+            storage.pool(),
+            storage.data_dir(),
+            &workspace,
+            &first.id,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.expected_hash.as_deref(),
+            Some(first.content_hash.as_str())
+        );
+        assert_eq!(report.actual_hash, report.expected_hash);
+        let (_, envelope) =
+            load_envelope(storage.pool(), storage.data_dir(), &workspace, &first.id)
+                .await
+                .unwrap();
+        assert_eq!(envelope["provenance"]["engine"], "postgresql");
+        assert_eq!(
+            envelope["provenance"]["metadataCapturedAt"],
+            "2026-01-01T00:00:00Z"
+        );
+        assert!(
+            capture_schema_diagram(
+                storage.pool(),
+                storage.data_dir(),
+                "wrong-workspace",
+                &investigation,
+                snapshot()
+            )
+            .await
+            .is_err()
+        );
     }
 
     #[test]
