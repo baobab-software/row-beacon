@@ -222,7 +222,12 @@ pub async fn get_database_capabilities(
 pub async fn parse_connection_url(
     input: ParseConnectionUrlInput,
 ) -> AppResult<ParsedConnectionUrl> {
-    validation::parse_connection_url(&input.url)
+    let mut parsed = validation::parse_connection_url(&input.url)?;
+    if parsed.config.engine == crate::database::model::Engine::Mysql {
+        // The wizard already has the original URI and can decode its password.
+        parsed.password = None;
+    }
+    Ok(parsed)
 }
 
 #[tauri::command]

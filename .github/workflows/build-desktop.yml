@@ -148,9 +148,31 @@ jobs:
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
+  mysql-integration:
+    name: MySQL ${{ matrix.mysql }} integration
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        mysql: ["8.0", "8.4"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libssl-dev build-essential
+      - name: Verify MySQL catalog, TLS and queries
+        env:
+          MYSQL_TEST_VERSION: ${{ matrix.mysql }}
+        run: bash tests/mysql/run-integration.sh
+
   release:
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
-    needs: [build, postgres-integration]
+    needs: [build, postgres-integration, mysql-integration]
     runs-on: ubuntu-latest
     permissions:
       contents: write

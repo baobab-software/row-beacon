@@ -136,14 +136,14 @@ pub fn is_hex_color(value: &str) -> bool {
 pub fn parse_connection_url(value: &str) -> AppResult<ParsedConnectionUrl> {
     let value = value.trim();
     if value.is_empty() {
-        return Err(invalid_url("Enter a PostgreSQL connection URL."));
+        return Err(invalid_url("Enter a PostgreSQL or MySQL connection URL."));
     }
     let url = Url::parse(value).map_err(|_| invalid_url("Enter a valid connection URL."))?;
-    if !matches!(url.scheme(), "postgres" | "postgresql") {
-        return Err(invalid_url(
-            "Only PostgreSQL connection URLs (postgresql:// or postgres://) are supported.",
-        ));
-    }
+    let engine = match url.scheme() {
+        "postgres" | "postgresql" => Engine::Postgresql,
+        "mysql" => Engine::Mysql,
+        _ => return Err(invalid_url("Use a PostgreSQL or MySQL connection URL.")),
+    };
     if url.fragment().is_some() {
         return Err(invalid_url("Connection URLs cannot contain a fragment."));
     }
@@ -172,13 +172,13 @@ pub fn parse_connection_url(value: &str) -> AppResult<ParsedConnectionUrl> {
 
     for (key, value) in url.query_pairs() {
         match key.as_ref() {
-            "sslmode" => {
+            "sslmode" | "ssl-mode" => {
                 ssl_mode = match value.to_ascii_lowercase().as_str() {
-                    "disable" => SslMode::Disable,
-                    "prefer" => SslMode::Prefer,
-                    "require" => SslMode::Require,
+                    "disable" | "disabled" => SslMode::Disable,
+                    "prefer" | "preferred" => SslMode::Prefer,
+                    "require" | "required" => SslMode::Require,
                     "verify-ca" => SslMode::VerifyCa,
-                    "verify-full" => SslMode::VerifyFull,
+                    "verify-full" | "verify-identity" => SslMode::VerifyFull,
                     "allow" => {
                         return Err(invalid_url(
                             "The \"allow\" SSL mode is not supported. Use disable or prefer.",
@@ -203,16 +203,12 @@ pub fn parse_connection_url(value: &str) -> AppResult<ParsedConnectionUrl> {
                 }
             }
             "application_name" => {}
-            other => {
-                return Err(invalid_url(format!(
-                    "The URL contains an unsupported parameter: {other}."
-                )));
-            }
+            _ => return Err(invalid_url("The URL contains an unsupported parameter.")),
         }
     }
 
     let config = ConnectionConfig {
-        engine: Engine::Postgresql,
+        engine,
         host,
         port: url.port(),
         database: database.trim().to_owned(),
@@ -304,10 +300,30 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_postgres_urls() {
+    fn parses_mysql_url_with_verified_tls_and_encoded_components() {
+        let parsed = parse_connection_url(&connection_url(
+            "mysql",
+            "fixture%20user",
+            "p%40ss%3Avalue",
+            "[2001:db8::2]",
+            "/order%20data?ssl-mode=verify-identity&connect_timeout=5",
+        ))
+        .unwrap();
+        assert_eq!(parsed.config.engine, Engine::Mysql);
+        assert_eq!(parsed.config.host, "[2001:db8::2]");
+        assert_eq!(parsed.config.effective_port(), Some(3306));
+        assert_eq!(parsed.config.username, "fixture user");
+        assert_eq!(parsed.config.database, "order data");
+        assert_eq!(parsed.config.ssl_mode, SslMode::VerifyFull);
+        assert_eq!(parsed.config.connection_timeout_ms, 5_000);
+        assert_eq!(parsed.password.as_deref(), Some("p@ss:value"));
+    }
+
+    #[test]
+    fn rejects_unsupported_url_schemes() {
         assert_eq!(
             parse_connection_url(&connection_url(
-                "mysql",
+                "mariadb",
                 "user",
                 "example",
                 "localhost",

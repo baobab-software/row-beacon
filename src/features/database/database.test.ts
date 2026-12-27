@@ -13,6 +13,15 @@ describe("connection configuration", () => {
     expect(config.readOnly).toBe(false);
   });
 
+  it("defaults MySQL to port 3306 and verified TLS", () => {
+    const config = emptyConfig("mysql");
+    expect(config.engine).toBe("mysql");
+    expect(config.port).toBe(3306);
+    expect(config.sslMode).toBe("verify-full");
+    expect(config.connectionTimeoutMs).toBeGreaterThan(0);
+    expect(config.queryTimeoutMs).toBeGreaterThan(0);
+  });
+
   it("formats endpoints without credentials", () => {
     const config = {
       ...emptyConfig("postgresql"),

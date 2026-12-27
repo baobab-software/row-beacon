@@ -137,7 +137,7 @@ export function AskData({
   const contextLabel = [
     profile?.name,
     connected && database,
-    connected && schema,
+    connected && schema && profile?.config.engine !== "mysql" && schema,
   ]
     .filter(Boolean)
     .join(" / ");
@@ -705,19 +705,26 @@ export function AskData({
                   ))}
                 </WorkspaceSelect>
               </Field>
-              <Field label="Schema">
-                <WorkspaceSelect
-                  aria-label="Schema"
-                  value={connected ? schema : ""}
-                  disabled={busy || !connected}
-                  onChange={(event) => setSchema(event.target.value)}
-                >
-                  <option value="">Select schema</option>
-                  {schemas.map((name) => (
-                    <option key={name}>{name}</option>
-                  ))}
-                </WorkspaceSelect>
-              </Field>
+              {profile?.config.engine === "mysql" ? (
+                <p className="self-end text-xs text-workspace-secondary">
+                  MySQL suggestions are for review. Ask Data cannot execute
+                  them.
+                </p>
+              ) : (
+                <Field label="Schema">
+                  <WorkspaceSelect
+                    aria-label="Schema"
+                    value={connected ? schema : ""}
+                    disabled={busy || !connected}
+                    onChange={(event) => setSchema(event.target.value)}
+                  >
+                    <option value="">Select schema</option>
+                    {schemas.map((name) => (
+                      <option key={name}>{name}</option>
+                    ))}
+                  </WorkspaceSelect>
+                </Field>
+              )}
               {openingConnection ? (
                 <p
                   role="status"

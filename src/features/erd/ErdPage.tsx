@@ -417,7 +417,7 @@ function ErdWorkspace({
   }
 
   async function captureEvidence() {
-    if (!diagram || !caseId) return;
+    if (!diagram || diagram.graph.engine === "mysql" || !caseId) return;
     const item = await invoke<EvidenceItem>("evidence_capture_schema_diagram", {
       investigationId: caseId,
       snapshot: {
@@ -610,7 +610,7 @@ function ErdWorkspace({
       )}
       {catalog.error && <Feedback message={catalog.error} error />}
       {catalog.profile && !supported && (
-        <Feedback message="Schema diagrams are available for PostgreSQL connections." />
+        <Feedback message="Schema diagrams are unavailable for the selected engine." />
       )}
       {message && (
         <div className="flex items-center gap-2">
@@ -738,7 +738,16 @@ function ErdWorkspace({
               jump={jumpToTable}
               selectRelationship={selectRelationship}
               collapse={() => setInspector(false)}
-              investigation={investigation}
+              investigation={
+                diagram.graph.engine === "mysql" ? (
+                  <p className="text-xs text-workspace-secondary">
+                    Capturing ERD evidence in investigations is unavailable for
+                    MySQL. You can save or export the diagram.
+                  </p>
+                ) : (
+                  investigation
+                )
+              }
             />
           )}
         </div>

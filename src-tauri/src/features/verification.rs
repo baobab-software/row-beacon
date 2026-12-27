@@ -95,6 +95,7 @@ pub fn plan(dialect: SqlDialect, config: &Config) -> AppResult<Plan> {
     }
     match dialect {
         SqlDialect::Postgresql => crate::database::adapters::postgres::verification::plan(config),
+        SqlDialect::Mysql => Err(AppError::unsupported_engine()),
     }
 }
 

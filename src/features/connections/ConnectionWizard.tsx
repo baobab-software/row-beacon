@@ -191,7 +191,7 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
         setError(
           operationMessage(
             failure,
-            "Enter a valid PostgreSQL connection URL (postgresql://…).",
+            "Enter a valid PostgreSQL or MySQL connection URL.",
           ),
         );
       }
@@ -259,7 +259,7 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                 value={url}
                 onChange={(event) => setUrl(event.target.value)}
                 className={fieldControl}
-                placeholder="postgresql://…"
+                placeholder="postgresql://… or mysql://…"
               />
             </Field>
           ) : step === 0 ? (
@@ -361,11 +361,16 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                 </div>
                 <Field label="Database">
                   <input
+                    required={config.engine === "mysql"}
                     value={config.database}
                     onChange={(event) =>
                       updateConfig({ database: event.target.value })
                     }
-                    placeholder="Default database"
+                    placeholder={
+                      config.engine === "mysql"
+                        ? "Database name"
+                        : "Default database"
+                    }
                     className={fieldControl}
                   />
                 </Field>
@@ -416,7 +421,9 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                       <option value="require">
                         Require encryption without verification
                       </option>
-                      <option value="prefer">Prefer encryption</option>
+                      <option value="prefer">
+                        Prefer encryption, allow plaintext fallback
+                      </option>
                       <option value="disable">Disable TLS</option>
                     </WorkspaceSelect>
                   </Field>

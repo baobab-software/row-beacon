@@ -29,7 +29,7 @@ The following relational database engines are on our roadmap.
 | Database                                                           | Status                                                                    |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------- |
 | [PostgreSQL](https://www.postgresql.org/)                          | Supported. See the [PostgreSQL compatibility matrix](docs/postgresql.md#compatibility-matrix). |
-| [MySQL](https://www.mysql.com/)                                    | Coming soon                                                               |
+| [MySQL](https://www.mysql.com/)                                    | Supported for MySQL 8.0 and 8.4. See the [MySQL compatibility matrix](docs/mysql.md#compatibility-and-capabilities). |
 | [MariaDB](https://mariadb.org/)                                    | Coming soon                                                               |
 | [SQLite](https://sqlite.org/)                                      | Coming soon                                                               |
 | [Microsoft SQL Server](https://www.microsoft.com/en-us/sql-server) | Coming soon                                                               |
@@ -138,6 +138,8 @@ docker compose -f docker-compose.test.yml down -v
 ```
 
 The fixture includes synthetic customers, orders, invoices, payments, transactions, support tickets and a 100,000-row pagination table. Compose initializes the data when it creates the test volume. The final command deletes that fixture volume. Use a different local port by setting `ROWBEACON_TEST_DB_PORT` and updating the URL.
+
+Run the isolated MySQL 8.0 and 8.4 fixtures using the [MySQL integration test instructions](docs/mysql.md#integration-tests).
 
 ## Project structure
 

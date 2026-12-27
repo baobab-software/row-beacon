@@ -1,6 +1,6 @@
 # Entity relationship diagrams
 
-1. Connect to PostgreSQL and open **ERD** in the Workspace sidebar.
+1. Connect to PostgreSQL or MySQL and open **ERD** in the Workspace sidebar.
 2. Choose the database and **Capture schema**. Select **All schemas** to capture accessible user schemas in that database.
 3. Select **Generate ERD**. The diagram appears with the time its catalog metadata was captured.
 
@@ -14,7 +14,7 @@ The inspector lists all captured columns and keys and displays foreign-key pairs
 
 ## Snapshots and exports
 
-Select **Save snapshot** and enter a name. The snapshot keeps the captured metadata, view filter, layout, and viewport. Open it from **Snapshots** on the same workspace and connection, including when PostgreSQL is disconnected. Use **Refresh snapshot from database** to read current metadata using the saved scope. Save again to update the named snapshot.
+Select **Save snapshot** and enter a name. The snapshot keeps the captured metadata, view filter, layout, and viewport. Open it from **Snapshots** on the same workspace and connection, including when the server is disconnected. Use **Refresh snapshot from database** to read current metadata using the saved scope. Save again to update the named snapshot.
 
 Open **Export**, choose SVG, PNG, PDF, JSON, or Mermaid, and select **Export diagram**. SVG, PNG, and PDF use a compact diagram view. JSON retains all captured column and key metadata for visible tables and structured relationships. Mermaid contains visible tables and named relationships. Exports carry their source profile identifier, database and schema scope, engine, and capture time.
 
@@ -22,7 +22,7 @@ In the inspector, select **Choose investigation**, select an active investigatio
 
 ## Scope and limits
 
-PostgreSQL is the only registered engine that currently exposes schema diagrams. The graph uses read-only catalog metadata and captures no row values, connection URLs, or credentials. Named snapshots stay in local workspace storage and are available on the machine that created them.
+PostgreSQL and MySQL expose schema diagrams. MySQL captures the selected database and visible cross-database foreign-key endpoints. MySQL cardinality is reported as unknown. The graph uses read-only catalog metadata and captures no row values, connection URLs, or credentials. Named snapshots stay in local workspace storage and are available on the machine that created them.
 
 A capture can include up to 500 tables and referenced endpoints, 20,000 columns, and 5,000 constraints. Select a smaller schema when a capture exceeds those limits. PostgreSQL relationships come from declared constraints. Visual styles also support inferred, user-defined, and unknown origins supplied by adapters. PostgreSQL reports source-to-target cardinality when the constraint metadata supports it.
 

@@ -73,6 +73,7 @@ async function openApp(
     capture?: SchemaGraphCapture;
     fail?: boolean;
     failRefresh?: boolean;
+    mysql?: boolean;
   } = {},
 ) {
   await page.addInitScript(
@@ -81,14 +82,32 @@ async function openApp(
       const calls: { command: string; args: Record<string, unknown> }[] = [];
       Object.assign(window, { erdCalls: calls });
       localStorage.setItem("rowbeacon.workspace.theme", theme);
+      const activeProfile = options.mysql
+        ? {
+            ...profile,
+            name: "MySQL fixture",
+            config: { ...profile.config, engine: "mysql", readOnly: true },
+          }
+        : profile;
       const snapshot = {
         workspace,
         workspaces: [workspace],
-        connections: [profile],
+        connections: [activeProfile],
         recentConnections: [],
         queryHistory: [],
         engines: [
-          { id: "postgresql", capabilities: { supportsSchemaGraph: true } },
+          {
+            id: activeProfile.config.engine,
+            available: true,
+            label: options.mysql ? "MySQL" : "PostgreSQL",
+            capabilities: {
+              supportsSchemaGraph: true,
+              supportsTransactions: true,
+              supportsQueryCancellation: !options.mysql,
+              supportsSqlExecution: true,
+              supportsSsl: true,
+            },
+          },
         ],
         activeSessions: [
           {
@@ -125,10 +144,15 @@ async function openApp(
                   guest: true,
                   unavailable: false,
                 };
+              case "test_connection":
+                throw {
+                  message: "MySQL rejected the database credentials.",
+                  code: "AUTHENTICATION_FAILED",
+                };
               case "list_databases":
                 return ["fixture"];
               case "list_schemas":
-                return ["public", "sales"];
+                return options.mysql ? ["fixture"] : ["public", "sales"];
               case "list_database_objects":
                 return graph.tables
                   .map(({ object }) => object)
@@ -199,7 +223,11 @@ async function openApp(
   );
   await page.goto("/#/data-explorer");
   await page.getByRole("combobox", { name: "Connection", exact: true }).click();
-  await page.getByRole("option", { name: profile.name }).click();
+  await page
+    .getByRole("option", {
+      name: options.mysql ? "MySQL fixture" : profile.name,
+    })
+    .click();
   await page.getByRole("link", { name: "View schema ERD" }).click();
 }
 
@@ -587,4 +615,70 @@ test("profiles the 500-table, 1,500-edge capture", async ({
     body: JSON.stringify(metrics, null, 2),
     contentType: "application/json",
   });
+});
+
+test("uses a single catalog in the MySQL workspace and diagram", async ({
+  page,
+}) => {
+  const mysqlCapture: SchemaGraphCapture = {
+    ...graph,
+    engine: "mysql",
+    relationships: [],
+    tables: graph.tables.map((table) => ({
+      ...table,
+      object: { ...table.object, engine: "mysql", schema: "fixture" },
+    })),
+  };
+  await openApp(page, "light", { mysql: true, capture: mysqlCapture });
+  await expect(
+    page.getByRole("combobox", { name: "Capture schema" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Generate ERD" }).click();
+  await expect(page.getByText("2 tables", { exact: false })).toBeVisible();
+  const capture = await page.evaluate(() =>
+    Reflect.get(window, "erdCalls").find(
+      ({ command }: { command: string }) => command === "get_schema_graph",
+    ),
+  );
+  expect(capture.args.database).toBe("fixture");
+  expect(capture.args.schema ?? null).toBeNull();
+  await expect(
+    page.getByRole("button", { name: "Choose investigation" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Save snapshot" }),
+  ).toBeEnabled();
+});
+
+test("validates the MySQL connection form and shows its authentication error", async ({
+  page,
+}) => {
+  await openApp(page, "light", { mysql: true });
+  await page
+    .getByRole("button", { name: "New Connection", exact: true })
+    .click();
+  const wizard = page.getByRole("dialog");
+  await wizard.getByRole("radio", { name: "MySQL", exact: true }).check();
+  await wizard.getByRole("button", { name: "Continue" }).click();
+  await expect(wizard.getByLabel("Port")).toHaveValue("3306");
+  await expect(
+    wizard.getByRole("combobox", { name: "TLS / SSL" }),
+  ).toContainText("Verify certificate and hostname (recommended)");
+  await wizard.getByRole("button", { name: "Continue" }).click();
+  await expect(
+    wizard.getByRole("textbox", { name: "Host", exact: true }),
+  ).toBeFocused();
+  await expect(
+    wizard.getByRole("button", { name: "Test Connection" }),
+  ).toHaveCount(0);
+  await wizard
+    .getByRole("textbox", { name: "Host", exact: true })
+    .fill("localhost");
+  await wizard.getByLabel("Database", { exact: true }).fill("fixture");
+  await wizard.getByLabel("Username").fill("fixture_user");
+  await wizard.getByRole("button", { name: "Continue" }).click();
+  await wizard.getByRole("button", { name: "Test Connection" }).click();
+  await expect(
+    wizard.getByText("MySQL rejected the database credentials."),
+  ).toBeVisible();
 });

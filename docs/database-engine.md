@@ -1,4 +1,4 @@
-# RowBeacon v0.3 database engine
+# RowBeacon database engine
 
 ## Application architecture
 
@@ -8,6 +8,7 @@
 | Tauri application commands | Typed IPC validation, workspace resolution, operation IDs and native save dialogs |
 | Database registry and session manager | Adapter-provided capabilities and SQL dialects, active connection lifecycle and workspace-scoped sessions |
 | PostgreSQL adapter | Bounded pools, TLS, catalog introspection, query execution, cancellation and transaction state |
+| MySQL adapter | Bounded SQLx pools, verified TLS, MySQL catalog and dialect, bounded table browsing and explicit transactions |
 | SQLite and OS credential store | Versioned local state and separately stored authentication secrets |
 
 The adapter exposes catalog objects, constraints and foreign-key column pairs for both directions of relationship discovery. Object references include engine, database, schema, name and kind. Overloaded routines use their argument signature in discovery IDs. Primary and unique constraints supply the candidate-key columns needed by a future record identity model.
@@ -16,7 +17,7 @@ Query responses carry an execution ID, connection environment, database and sche
 
 ## Schema graph capture
 
-The workspace-scoped `get_schema_graph` command uses the active PostgreSQL connection to read catalog metadata in a read-only transaction. It captures either one schema or all accessible user schemas in a database. The response carries the connection profile ID, engine, database, schema scope and capture time. Other engines report schema graph support as unavailable through `supportsSchemaGraph`.
+The workspace-scoped `get_schema_graph` command reads catalog metadata from the active connection. PostgreSQL captures either one schema or all accessible user schemas in a database. MySQL captures the selected database and visible foreign-key endpoints in other databases. The response carries the connection profile ID, engine, database, schema scope and capture time. The adapter exposes this capability through `supportsSchemaGraph`.
 
 Captures include tables, column types and nullability, ordered primary and unique constraints, and declared foreign keys. Foreign keys preserve their source and target column order. A schema capture includes both incoming and outgoing cross-schema references when the role has access to both schemas. The external endpoint retains its object identity and its column pairs. The capture includes full table metadata for objects within the selected scope.
 
@@ -32,7 +33,7 @@ Schema nodes are fetched as they expand. The explorer caches loaded nodes in its
 
 ## Bounds and known limitations
 
-- PostgreSQL is the only supported external engine. See the [PostgreSQL compatibility matrix](postgresql.md#compatibility-matrix) for validation coverage. SSL modes beyond the verified default are available for compatibility. Custom certificate file selection in the UI is outside this milestone. Deployments can provide a trusted root through PostgreSQL connection environment settings.
+- PostgreSQL and MySQL use the same connection lifecycle, workspace storage and operating-system credential store. MySQL required no SQLite migration. See the [PostgreSQL compatibility matrix](postgresql.md#compatibility-matrix) and [MySQL compatibility matrix](mysql.md#compatibility-and-capabilities).
 - An explicit transaction accepts a single statement per run and is shared by editor tabs that use the same connection. PostgreSQL script execution accepts up to 100 statement results outside an explicit transaction. Read-only profiles accept one read statement per run.
 - SQL results are capped at 5,000 rows per execution and approximately 8 MiB of decoded values before serialization. The default SQL limit is 500. Table previews default to 100, cap at 500 and retrieve one extra row to detect another page. Tables with primary keys use those keys as sort tie-breakers. Paging a keyless object or a source changing between requests can produce unstable ordering.
 - Long text has a 64 KiB UTF-8 preview. Binary values include a Base64 preview of up to 1 KiB and a byte count. JSON and JSONB text preserve exact embedded numbers. Typed exports retain precision strings, duplicate column names, SQL NULL markers and preview metadata. Some PostgreSQL extension and composite types remain display-only or unsupported.

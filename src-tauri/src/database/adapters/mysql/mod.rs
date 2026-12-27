@@ -1,0 +1,294 @@
+mod connection;
+mod metadata;
+mod query;
+mod values;
+
+use crate::core::errors::{AppError, AppResult, ErrorCode};
+use crate::database::{
+    adapter::{DatabaseAdapter, DatabaseConnection, TestConnectionResult},
+    capabilities::EngineCapabilities,
+    model::{ConnectionConfig, Engine, ServerInfo, SslMode},
+    query::{SqlDialect, validate_identifier},
+};
+use async_trait::async_trait;
+use sqlx::{
+    ConnectOptions, MySqlConnection,
+    mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlSslMode},
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+pub struct MysqlAdapter;
+
+const CAPABILITIES: EngineCapabilities = EngineCapabilities {
+    supports_ssl: true,
+    supports_schemas: false,
+    supports_multiple_databases: true,
+    supports_connection_url: true,
+    supports_query_cancellation: false,
+    supports_read_only_sessions: true,
+    supports_transactions: true,
+    supports_query_explain: true,
+    supports_investigations: false,
+    supports_verification: false,
+    supports_automation: false,
+    supports_schema_graph: true,
+};
+
+fn unsupported() -> AppError {
+    AppError::new(
+        ErrorCode::UnsupportedEngine,
+        "This operation is unavailable for MySQL.",
+    )
+}
+
+fn driver_error(error: sqlx::Error) -> AppError {
+    use std::io::ErrorKind;
+    let server_code = error
+        .as_database_error()
+        .and_then(|error| error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
+        .map(|error| error.number());
+    let (code, message) = match error {
+        sqlx::Error::Tls(_) => (
+            ErrorCode::TlsError,
+            "MySQL TLS negotiation or certificate verification failed.",
+        ),
+        sqlx::Error::PoolTimedOut => (
+            ErrorCode::ConnectionTimeout,
+            "Timed out waiting for a MySQL connection.",
+        ),
+        sqlx::Error::PoolClosed => (ErrorCode::ConnectionLost, "The MySQL connection is closed."),
+        sqlx::Error::Io(error) => match error.kind() {
+            ErrorKind::ConnectionRefused => (
+                ErrorCode::ConnectionRefused,
+                "MySQL refused the connection.",
+            ),
+            ErrorKind::TimedOut => (
+                ErrorCode::ConnectionTimeout,
+                "The MySQL connection timed out.",
+            ),
+            ErrorKind::NotFound | ErrorKind::InvalidInput => (
+                ErrorCode::HostResolutionFailed,
+                "Could not resolve the MySQL host.",
+            ),
+            _ => (
+                ErrorCode::ConnectionLost,
+                "The MySQL connection was interrupted.",
+            ),
+        },
+        sqlx::Error::Database(_) => match server_code {
+            Some(1045 | 1698) => (
+                ErrorCode::AuthenticationFailed,
+                "MySQL rejected the database credentials.",
+            ),
+            Some(1044 | 1049) => (
+                ErrorCode::DatabaseNotFound,
+                "The MySQL database does not exist or the account cannot access it.",
+            ),
+            Some(1146 | 1054) => (
+                ErrorCode::DatabaseObjectNotFound,
+                "A MySQL table or column is unavailable.",
+            ),
+            Some(1142 | 1143 | 1227) => (
+                ErrorCode::QueryFailed,
+                "The MySQL account does not have permission for this operation.",
+            ),
+            Some(1792) => (
+                ErrorCode::ReadOnlyConnection,
+                "MySQL rejected a write in a read-only transaction.",
+            ),
+            Some(3024 | 1205) => (
+                ErrorCode::QueryTimeout,
+                "MySQL reported that the statement timed out.",
+            ),
+            Some(1317) => (
+                ErrorCode::QueryCancelled,
+                "MySQL interrupted the statement.",
+            ),
+            _ => (
+                ErrorCode::QueryFailed,
+                "MySQL rejected the statement. Check the SQL and the account's permissions.",
+            ),
+        },
+        _ => (
+            ErrorCode::QueryFailed,
+            "The MySQL operation could not be completed.",
+        ),
+    };
+    let message = if let Some(number) = server_code {
+        format!("{message} (MySQL error {number})")
+    } else {
+        message.to_owned()
+    };
+    AppError::new(code, message)
+}
+
+fn deadline(ms: u32) -> Duration {
+    Duration::from_millis(u64::from(ms))
+}
+
+async fn limited<T>(ms: u32, operation: impl Future<Output = AppResult<T>>) -> AppResult<T> {
+    tokio::time::timeout(deadline(ms), operation)
+        .await
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::QueryTimeout,
+                "The MySQL request timed out. Verify the outcome of any writes before retrying.",
+            )
+        })?
+}
+
+async fn read_info(connection: &mut MySqlConnection) -> AppResult<ServerInfo> {
+    let (server_version, database_name): (String, Option<String>) =
+        sqlx::query_as("SELECT VERSION(), DATABASE()")
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(driver_error)?;
+    if !server_version.starts_with("8.0.") && !server_version.starts_with("8.4.") {
+        return Err(AppError::validation("Use a MySQL 8.0 or 8.4 server."));
+    }
+    let (_, cipher): (String, String) = sqlx::query_as("SHOW SESSION STATUS LIKE 'Ssl_cipher'")
+        .fetch_one(connection)
+        .await
+        .map_err(driver_error)?;
+    Ok(ServerInfo {
+        server_version,
+        database_name: database_name.unwrap_or_default(),
+        ssl_status: if cipher.is_empty() {
+            "not encrypted"
+        } else {
+            "encrypted"
+        }
+        .to_owned(),
+    })
+}
+
+impl MysqlAdapter {
+    async fn open(
+        &self,
+        config: &ConnectionConfig,
+        password: &str,
+    ) -> AppResult<(sqlx::MySqlPool, ServerInfo, u64)> {
+        self.validate(config)?;
+        let host = config
+            .host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        let options = MySqlConnectOptions::new()
+            .host(host)
+            .port(config.effective_port().unwrap_or(3306))
+            .database(&config.database)
+            .username(config.username.trim())
+            .password(password)
+            .timezone(Some("+00:00".into()))
+            .pipes_as_concat(false)
+            .ssl_mode(match config.ssl_mode {
+                SslMode::Disable => MySqlSslMode::Disabled,
+                SslMode::Prefer => MySqlSslMode::Preferred,
+                SslMode::Require => MySqlSslMode::Required,
+                SslMode::VerifyCa => MySqlSslMode::VerifyCa,
+                SslMode::VerifyFull => MySqlSslMode::VerifyIdentity,
+            })
+            .disable_statement_logging();
+        // SQLx's native TLS backend trusts the OS trust store.
+        let start = Instant::now();
+        let max = deadline(config.connection_timeout_ms);
+        tokio::time::timeout(max, async {
+            let read_only = config.read_only;
+            let pool = MySqlPoolOptions::new()
+                .max_connections(4)
+                .acquire_timeout(max)
+                .after_connect(move |connection, _| {
+                    Box::pin(async move {
+                        // Keep the server's quoting mode aligned with the editor parser.
+                        sqlx::query(concat!(
+                            "SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,",
+                            "NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'",
+                        ))
+                        .execute(&mut *connection)
+                        .await?;
+                        if read_only {
+                            sqlx::query("SET SESSION TRANSACTION READ ONLY")
+                                .execute(connection)
+                                .await?;
+                        }
+                        Ok(())
+                    })
+                })
+                .connect_with(options)
+                .await
+                .map_err(driver_error)?;
+            let mut client = pool.acquire().await.map_err(driver_error)?;
+            let info = read_info(&mut client).await?;
+            if read_only {
+                connection::verify_read_only_grants(&mut client).await?;
+            }
+            drop(client);
+            Ok((pool, info, start.elapsed().as_millis() as u64))
+        })
+        .await
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::ConnectionTimeout,
+                "The MySQL connection timed out.",
+            )
+        })?
+    }
+}
+
+#[async_trait]
+impl DatabaseAdapter for MysqlAdapter {
+    fn engine(&self) -> Engine {
+        Engine::Mysql
+    }
+    fn dialect(&self) -> SqlDialect {
+        SqlDialect::Mysql
+    }
+    fn capabilities(&self) -> EngineCapabilities {
+        CAPABILITIES
+    }
+    fn validate(&self, config: &ConnectionConfig) -> AppResult<()> {
+        crate::features::connections::validation::validate_config(config)?;
+        if config.engine != Engine::Mysql
+            || !config.file_path.is_empty()
+            || config.username.contains('\0')
+        {
+            return Err(AppError::validation(
+                "Enter a valid MySQL host and database configuration.",
+            ));
+        }
+        validate_identifier(&config.database, "MySQL database")
+    }
+    async fn test(
+        &self,
+        config: &ConnectionConfig,
+        password: &str,
+    ) -> AppResult<TestConnectionResult> {
+        let (pool, info, latency) = self.open(config, password).await?;
+        pool.close().await;
+        Ok(TestConnectionResult {
+            success: true,
+            engine: Engine::Mysql,
+            server_version: Some(info.server_version),
+            database_name: Some(info.database_name),
+            connection_latency_ms: latency,
+            ssl_status: Some(info.ssl_status),
+            tested_at: chrono::Utc::now().to_rfc3339(),
+            error: None,
+        })
+    }
+    async fn connect(
+        &self,
+        config: &ConnectionConfig,
+        password: &str,
+    ) -> AppResult<Arc<dyn DatabaseConnection>> {
+        let (pool, info, _) = self.open(config, password).await?;
+        Ok(Arc::new(connection::MysqlSession::new(pool, info, config)))
+    }
+}
+
+#[cfg(test)]
+mod tests;
