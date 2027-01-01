@@ -284,14 +284,15 @@ impl Answer {
         }
         match answer.kind {
             ResponseKind::Sql
-                if matches!(
-                    task,
-                    Task::Ask
-                        | Task::Sql
-                        | Task::Correct
-                        | Task::Investigation
-                        | Task::Verification
-                ) =>
+                if dialect != SqlDialect::Mysql
+                    && matches!(
+                        task,
+                        Task::Ask
+                            | Task::Sql
+                            | Task::Correct
+                            | Task::Investigation
+                            | Task::Verification
+                    ) =>
             {
                 if answer.sql.len() > 16_000
                     || !crate::database::query::is_investigation_query(dialect, &answer.sql)
@@ -303,7 +304,9 @@ impl Answer {
             }
             ResponseKind::Clarification if answer.sql.is_empty() => {}
             ResponseKind::Answer
-                if answer.sql.is_empty() && !matches!(task, Task::Ask | Task::Sql) => {}
+                if answer.sql.is_empty()
+                    && (dialect == SqlDialect::Mysql || !matches!(task, Task::Ask | Task::Sql)) => {
+            }
             _ => return Err(super::invalid_response()),
         }
         Ok(answer)
@@ -321,5 +324,22 @@ impl Tokens {
     pub fn update(&mut self, input: Option<u64>, output: Option<u64>) {
         self.input = input.or(self.input);
         self.output = output.or(self.output);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mysql_sql_suggestions_remain_text_only() {
+        let text = r#"{"kind":"answer","text":"Try SELECT id FROM `orders`","sql":""}"#;
+        let answer = Answer::parse(Task::Sql, SqlDialect::Mysql, text.to_owned()).unwrap();
+        assert!(matches!(answer.kind, ResponseKind::Answer));
+        assert!(answer.sql.is_empty());
+
+        let proposal = r#"{"kind":"sql","text":"Orders","sql":"SELECT id FROM orders"}"#;
+        assert!(Answer::parse(Task::Sql, SqlDialect::Mysql, proposal.to_owned()).is_err());
+        assert!(Answer::parse(Task::Sql, SqlDialect::Postgresql, proposal.to_owned()).is_ok());
     }
 }

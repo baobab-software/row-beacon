@@ -616,6 +616,19 @@ function Explorer({
     table: string,
     filters?: RelationshipFilters,
   ) {
+    if (connection?.config.engine === "mysql" && schema !== database) {
+      const object = { schema, name: table, kind: "table" };
+      const next = openTableTab([], object);
+      catalog.selectDatabase(schema);
+      setTabsScope(JSON.stringify([connectionId, schema]));
+      setTabs(next.tabs);
+      setActiveKey(next.activeKey);
+      setTabFilters(
+        filters ? { [next.activeKey]: { filters, version: 1 } } : {},
+      );
+      setOpenSchemas((current) => [...new Set([...current, schema])]);
+      return;
+    }
     if (selectedSchema && selectedSchema !== schema) {
       selectSchema(schema);
       setSearch("");
@@ -866,6 +879,7 @@ function Explorer({
                 const expanded =
                   openSchemas.includes(name) ||
                   selectedSchema === name ||
+                  connection?.config.engine === "mysql" ||
                   searchAll;
                 const filtered =
                   !found || name.toLowerCase().includes(found)

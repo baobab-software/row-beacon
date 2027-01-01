@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.9.0] - Unreleased
 
+- Added the native MySQL adapter with verified TLS, catalog browsing, bounded result exports, SQL execution, transaction controls and shared ERD support. See the [MySQL capability matrix](docs/mysql.md#compatibility-and-capabilities).
+
 - Optional Collaboration workspace with browser device sign-in, operating-system keyring storage and user-configured Hub origins.
 - Share investigations, findings, reviews, comments, evidence text, reports and playbook instructions with authorized Hub members.
 

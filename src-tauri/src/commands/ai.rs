@@ -89,7 +89,7 @@ async fn schema_context(services: &Services, workspace: &str, scope: &Target) ->
             }
         }).buffered(4).try_collect().await?;
     Ok(
-        json!({"schema":scope.schema,"tables":tables,"partial":limited,"columnLimit":40,"relationshipLimit":12}),
+        json!({"dialect":connection.dialect(),"schema":scope.schema,"tables":tables,"partial":limited,"columnLimit":40,"relationshipLimit":12}),
     )
 }
 
@@ -119,7 +119,10 @@ pub async fn ai_generate(
             Some(
                 definition
                     .dialect
-                    .filter(|_| definition.capabilities.supports_investigations)
+                    .filter(|dialect| {
+                        definition.capabilities.supports_investigations
+                            || *dialect == crate::database::query::SqlDialect::Mysql
+                    })
                     .ok_or_else(|| {
                         AppError::validation("Ask Data is unavailable for this database engine.")
                     })?,

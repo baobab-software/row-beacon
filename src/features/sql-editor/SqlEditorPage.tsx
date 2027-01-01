@@ -75,6 +75,10 @@ export default function SqlEditorPage({
   const capabilities = workspace.sessions.find(
     (session) => session.connectionId === catalog.profile?.id,
   )?.capabilities;
+  const protectedMysql =
+    catalog.profile?.config.engine === "mysql" &&
+    (catalog.profile.config.readOnly ||
+      catalog.profile.environment === "production");
   const [tabs, setTabs] = useState<QueryTab[]>([{ id: 1, sql: "" }]);
   const [active, setActive] = useState(1);
   const [tabPanel, setTabPanel] = useState<OutputTab>("Results");
@@ -194,6 +198,7 @@ export default function SqlEditorPage({
 
   async function run(explain = false) {
     if (
+      protectedMysql ||
       !catalog.profile ||
       !catalog.connected ||
       (explain && !capabilities?.supportsQueryExplain) ||
@@ -355,11 +360,14 @@ export default function SqlEditorPage({
           />
         </section>
       )}
+      {protectedMysql && (
+        <Feedback message="Protected MySQL profiles support catalog inspection and table browsing in Data Explorer." />
+      )}
       <DatabaseSelectors
         catalog={catalog}
         schema={schema}
         setSchema={(name) => setSchemaChoice({ key: schemaKey, name })}
-        allowSchema={catalog.profile?.config.engine === "postgresql"}
+        allowSchema={capabilities?.supportsSchemas === true}
         disabled={
           Boolean(operation) ||
           Boolean(transactionStatus?.active) ||
@@ -536,6 +544,7 @@ export default function SqlEditorPage({
             title="Run selected SQL or the current tab (Ctrl/Cmd + Enter)"
             disabled={
               !catalog.connected ||
+              protectedMysql ||
               Boolean(operation) ||
               transactionBusy ||
               !tab.sql.trim()
@@ -704,7 +713,10 @@ export default function SqlEditorPage({
                 type="button"
                 onClick={() => void run(true)}
                 disabled={
-                  !catalog.connected || !tab.sql.trim() || Boolean(operation)
+                  !catalog.connected ||
+                  protectedMysql ||
+                  !tab.sql.trim() ||
+                  Boolean(operation)
                 }
                 className={primaryButton}
               >

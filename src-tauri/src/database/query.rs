@@ -1,31 +1,35 @@
 use crate::core::errors::{AppError, AppResult};
 use crate::database::values::{ColumnMeta, DbValue};
 use serde::{Deserialize, Serialize};
-use sqlparser::dialect::{Dialect, PostgreSqlDialect};
+use sqlparser::dialect::{Dialect, MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SqlDialect {
     Postgresql,
+    Mysql,
 }
 
 impl SqlDialect {
-    fn parser(self) -> &'static dyn Dialect {
+    pub(crate) fn parser(self) -> &'static dyn Dialect {
         match self {
             Self::Postgresql => &PostgreSqlDialect {},
+            Self::Mysql => &MySqlDialect {},
         }
     }
 
     pub fn restricted_search_schema(self) -> &'static str {
         match self {
             Self::Postgresql => "pg_catalog",
+            Self::Mysql => "information_schema",
         }
     }
 
     pub fn quote_identifier(self, name: &str) -> AppResult<String> {
         validate_identifier(name, "identifier")?;
         match self {
+            Self::Mysql => Ok(format!("`{}`", name.replace('`', "``"))),
             Self::Postgresql => Ok(format!("\"{}\"", name.replace('"', "\"\""))),
         }
     }
@@ -316,6 +320,9 @@ pub fn is_read_only_statement(dialect: SqlDialect, sql: &str) -> bool {
 }
 
 pub fn is_unconfirmed_read(dialect: SqlDialect, sql: &str) -> bool {
+    if dialect == SqlDialect::Mysql {
+        return false;
+    }
     use sqlparser::ast::{SetExpr, Statement};
     fn read_body(body: &SetExpr) -> bool {
         match body {
@@ -599,7 +606,7 @@ pub fn explain_sql(dialect: SqlDialect, sql: &str) -> AppResult<String> {
         ));
     }
     match dialect {
-        SqlDialect::Postgresql => Ok(format!("EXPLAIN {statement}")),
+        SqlDialect::Postgresql | SqlDialect::Mysql => Ok(format!("EXPLAIN {statement}")),
     }
 }
 

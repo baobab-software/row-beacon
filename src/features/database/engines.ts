@@ -77,9 +77,8 @@ export function connectionLocation(config: ConnectionConfig) {
 }
 
 /**
- * Connection URLs are parsed by the backend so credentials are decoded with
- * the same rules that the adapter uses, and unsupported parameters are
- * rejected before a password ever reaches local storage.
+ * Validate connection URLs in the backend. MySQL passwords are read from
+ * the original form value so the parser never echoes them over IPC.
  */
 export async function importConnectionUrl(
   value: string,
@@ -94,7 +93,10 @@ export async function importConnectionUrl(
       parsed.config.host ||
       ""
     ).slice(0, 100),
-    password: parsed.password ?? undefined,
+    password:
+      parsed.config.engine === "mysql"
+        ? decodeURIComponent(new URL(value.trim()).password)
+        : (parsed.password ?? undefined),
     rememberPassword: true,
   };
 }

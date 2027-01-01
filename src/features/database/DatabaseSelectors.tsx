@@ -28,9 +28,10 @@ export function DatabaseSelectors({
   const databases = [
     ...new Set([catalog.database, ...catalog.databases].filter(Boolean)),
   ];
+  const showSchema = catalog.profile?.config.engine !== "mysql";
   return (
     <div
-      className={`grid gap-2.5 @min-[31rem]:grid-cols-3 ${labels ? "" : "max-w-[46rem]"}`}
+      className={`grid gap-2.5 ${showSchema ? "@min-[31rem]:grid-cols-3" : "@min-[31rem]:grid-cols-2"} ${labels ? "" : "max-w-[46rem]"}`}
     >
       <label className="grid min-w-0 gap-1 text-xs text-workspace-secondary">
         <span className={labels ? "" : "sr-only"}>Connection</span>
@@ -69,25 +70,27 @@ export function DatabaseSelectors({
           ))}
         </WorkspaceSelect>
       </label>
-      <label className="grid min-w-0 gap-1 text-xs text-workspace-secondary">
-        <span className={labels ? "" : "sr-only"}>{schemaLabel}</span>
-        <WorkspaceSelect
-          icon={Layers}
-          value={schema}
-          disabled={disabled || !allowSchema || catalog.schemas.length === 0}
-          onChange={(event) => setSchema(event.target.value)}
-          triggerClassName="text-xs"
-        >
-          <option value="">
-            {allSchemas ? "All schemas" : "Select schema..."}
-          </option>
-          {catalog.schemas.map((name) => (
-            <option key={name} value={name}>
-              {name}
+      {showSchema && (
+        <label className="grid min-w-0 gap-1 text-xs text-workspace-secondary">
+          <span className={labels ? "" : "sr-only"}>{schemaLabel}</span>
+          <WorkspaceSelect
+            icon={Layers}
+            value={schema}
+            disabled={disabled || !allowSchema || catalog.schemas.length === 0}
+            onChange={(event) => setSchema(event.target.value)}
+            triggerClassName="text-xs"
+          >
+            <option value="">
+              {allSchemas ? "All schemas" : "Select schema..."}
             </option>
-          ))}
-        </WorkspaceSelect>
-      </label>
+            {catalog.schemas.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </WorkspaceSelect>
+        </label>
+      )}
     </div>
   );
 }
