@@ -405,20 +405,6 @@ pub(super) async fn graph(pool: &MySqlPool, database: &str) -> AppResult<SchemaG
     })
 }
 
-fn comparison_cast(info: &ColumnInfo) -> Option<String> {
-    match info.udt_name.as_str() {
-        "tinyint" | "smallint" | "mediumint" | "int" | "bigint" | "year" => {
-            Some("DECIMAL(20,0)".to_owned())
-        }
-        "decimal" => Some(format!(
-            "DECIMAL({},{})",
-            info.numeric_precision?.clamp(1, 65),
-            info.numeric_scale?.clamp(0, 30)
-        )),
-        _ => None,
-    }
-}
-
 pub(super) async fn browse(
     pool: &MySqlPool,
     database: &str,
@@ -510,15 +496,20 @@ pub(super) async fn browse(
                     _ => unreachable!(),
                 };
                 sql.push(&field).push(operator);
-                if let Some(cast) = comparison_cast(info) {
-                    if !valid_number(value) {
-                        return Err(AppError::validation("Enter a valid numeric filter value."));
-                    }
+                if matches!(
+                    info.udt_name.as_str(),
+                    "tinyint" | "smallint" | "mediumint" | "int" | "bigint" | "year" | "decimal"
+                ) {
+                    // Use the literal's precision and scale so MySQL compares the
+                    // exact bound value without rounding it to the column's scale.
+                    let (precision, scale) = decimal_dimensions(value).ok_or_else(|| {
+                        AppError::validation(
+                            "Enter a decimal filter value with up to 65 digits and 30 decimal places.",
+                        )
+                    })?;
                     sql.push("CAST(")
                         .push_bind(value)
-                        .push(" AS ")
-                        .push(cast)
-                        .push(")");
+                        .push(format!(" AS DECIMAL({precision},{scale}))"));
                 } else {
                     sql.push_bind(value);
                 }
@@ -606,18 +597,16 @@ pub(super) async fn browse(
     })
 }
 
-fn valid_number(value: &str) -> bool {
+pub(super) fn decimal_dimensions(value: &str) -> Option<(usize, usize)> {
     let value = value.strip_prefix(['+', '-']).unwrap_or(value);
-    let mut point = false;
-    let mut digits = 0;
-    for byte in value.bytes() {
-        if byte.is_ascii_digit() {
-            digits += 1;
-        } else if byte == b'.' && !point {
-            point = true;
-        } else {
-            return false;
-        }
-    }
-    (1..=65).contains(&digits)
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let precision = whole.len() + fraction.len();
+    let scale = fraction.len();
+    ((1..=65).contains(&precision)
+        && scale <= 30
+        && whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|byte| byte.is_ascii_digit()))
+    .then_some((precision, scale))
 }

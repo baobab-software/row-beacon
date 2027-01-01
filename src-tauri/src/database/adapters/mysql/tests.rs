@@ -48,6 +48,25 @@ fn mysql_dialect_handles_reserved_names_and_scripts() {
     assert!(query::statements("SELECT 1; SELECT 2", true).is_err());
 }
 
+#[test]
+fn mysql_numeric_filters_preserve_literal_precision() {
+    use metadata::decimal_dimensions;
+
+    assert_eq!(decimal_dimensions("18446744073709551615"), Some((20, 0)));
+    assert_eq!(decimal_dimensions("-0.500001"), Some((7, 6)));
+    assert_eq!(decimal_dimensions("+.5"), Some((1, 1)));
+    assert_eq!(decimal_dimensions("1."), Some((1, 0)));
+    assert_eq!(
+        decimal_dimensions(&format!("{}.{}", "9".repeat(35), "9".repeat(30))),
+        Some((65, 30))
+    );
+    for value in ["", "-", ".", "1.2.3", "1e9", "1 OR 1"] {
+        assert_eq!(decimal_dimensions(value), None, "{value}");
+    }
+    assert_eq!(decimal_dimensions(&"9".repeat(66)), None);
+    assert_eq!(decimal_dimensions(&format!(".{}", "9".repeat(31))), None);
+}
+
 #[tokio::test]
 async fn mysql_connection_catalog_results_paging_and_transactions() {
     let Some((config, password)) = fixture("ROWBEACON_MYSQL_URL") else {
@@ -148,6 +167,51 @@ async fn mysql_connection_catalog_results_paging_and_transactions() {
     assert_eq!(page.rows.len(), 3);
     assert_eq!(page.rows[0][0], DbValue::integer(11));
     assert!(page.has_more);
+
+    for (table, column, operator, value, expected_ids) in [
+        ("orders", "id", FilterOperator::Gt, "1.5", vec![2, 3]),
+        (
+            "orders",
+            "amount",
+            FilterOperator::Lt,
+            "9007199254740993000000.001231",
+            vec![1, 2, 3],
+        ),
+        ("orders", "amount", FilterOperator::Eq, "0.000001", vec![]),
+        (
+            "orders",
+            "customer_id",
+            FilterOperator::Eq,
+            "18446744073709551615",
+            vec![1, 2, 3],
+        ),
+    ] {
+        let page = connection
+            .browse_table(&TableBrowseRequest {
+                database: Some(config.database.clone()),
+                schema: config.database.clone(),
+                table: table.into(),
+                offset: None,
+                limit: Some(3),
+                sort: vec![],
+                filters: vec![FilterSpec {
+                    column: column.into(),
+                    operator,
+                    value: Some(value.into()),
+                }],
+            })
+            .await
+            .unwrap();
+        let ids: Vec<_> = page.rows.into_iter().map(|mut row| row.remove(0)).collect();
+        assert_eq!(
+            ids,
+            expected_ids
+                .into_iter()
+                .map(DbValue::integer)
+                .collect::<Vec<_>>(),
+            "{column} compared with {value}"
+        );
+    }
 
     let result = connection.execute(request("SELECT customer_id AS x, amount AS x, document, payload, duration, moment FROM orders ORDER BY id")).await.unwrap();
     assert_eq!(
