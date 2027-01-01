@@ -616,7 +616,10 @@ function Explorer({
     table: string,
     filters?: RelationshipFilters,
   ) {
-    if (connection?.config.engine === "mysql" && schema !== database) {
+    if (
+      catalog.capabilities?.supportsSchemas === false &&
+      schema !== database
+    ) {
       const object = { schema, name: table, kind: "table" };
       const next = openTableTab([], object);
       catalog.selectDatabase(schema);
@@ -879,7 +882,7 @@ function Explorer({
                 const expanded =
                   openSchemas.includes(name) ||
                   selectedSchema === name ||
-                  connection?.config.engine === "mysql" ||
+                  catalog.capabilities?.supportsSchemas === false ||
                   searchAll;
                 const filtered =
                   !found || name.toLowerCase().includes(found)

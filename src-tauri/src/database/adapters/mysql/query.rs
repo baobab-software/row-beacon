@@ -13,18 +13,18 @@ use sqlparser::{
 use sqlx::{Either, Executor, MySqlConnection, Row, Statement as _};
 use std::time::Instant;
 
-pub(super) fn statements(sql: &str, explain: bool) -> AppResult<Vec<String>> {
+pub(super) fn statements(dialect: SqlDialect, sql: &str, explain: bool) -> AppResult<Vec<String>> {
     // MySQL executable comments and optimizer hints need independent review.
     // Reject block comments before parsing because the AST can omit them.
     if sql.contains("/*") {
         return Err(AppError::validation(
-            "MySQL editor queries do not support block comments or optimizer hints.",
+            "SQL editor queries do not support block comments or optimizer hints.",
         ));
     }
-    let dialect = SqlDialect::Mysql.parser();
+    let dialect = dialect.parser();
     let invalid_sql = || {
         AppError::validation(
-            "The MySQL SQL could not be parsed. DELIMITER and stored programs are unsupported.",
+            "The SQL could not be parsed. DELIMITER and stored programs are unsupported.",
         )
     };
     let tokens = Tokenizer::new(dialect, sql)
@@ -73,7 +73,7 @@ pub(super) fn statements(sql: &str, explain: bool) -> AppResult<Vec<String>> {
                 if !explain => {}
             _ => {
                 return Err(AppError::validation(
-                    "The MySQL editor supports SELECT, INSERT, UPDATE and DELETE. Use the transaction controls for transaction statements.",
+                    "The SQL editor supports SELECT, INSERT, UPDATE and DELETE. Use the transaction controls for transaction statements.",
                 ));
             }
         }
@@ -86,7 +86,7 @@ pub(super) fn statements(sql: &str, explain: bool) -> AppResult<Vec<String>> {
     }
     if result.is_empty() || result.len() > 100 || (explain && result.len() != 1) {
         return Err(AppError::validation(
-            "Use one to 100 MySQL statements, or one statement for Explain.",
+            "Use one to 100 SQL statements, or one statement for Explain.",
         ));
     }
     Ok(result)
@@ -123,7 +123,7 @@ pub(super) async fn run(
                         truncated = true;
                         continue;
                     }
-                    let cells = values::decode(&row);
+                    let cells = values::decode(&row, None);
                     let bytes = cells.iter().map(DbValue::estimated_bytes).sum::<usize>();
                     if bytes <= remaining_bytes {
                         remaining_rows -= 1;

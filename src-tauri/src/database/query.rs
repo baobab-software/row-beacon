@@ -9,27 +9,28 @@ use sqlparser::parser::Parser;
 pub enum SqlDialect {
     Postgresql,
     Mysql,
+    Mariadb,
 }
 
 impl SqlDialect {
     pub(crate) fn parser(self) -> &'static dyn Dialect {
         match self {
             Self::Postgresql => &PostgreSqlDialect {},
-            Self::Mysql => &MySqlDialect {},
+            Self::Mysql | Self::Mariadb => &MySqlDialect {},
         }
     }
 
     pub fn restricted_search_schema(self) -> &'static str {
         match self {
             Self::Postgresql => "pg_catalog",
-            Self::Mysql => "information_schema",
+            Self::Mysql | Self::Mariadb => "information_schema",
         }
     }
 
     pub fn quote_identifier(self, name: &str) -> AppResult<String> {
         validate_identifier(name, "identifier")?;
         match self {
-            Self::Mysql => Ok(format!("`{}`", name.replace('`', "``"))),
+            Self::Mysql | Self::Mariadb => Ok(format!("`{}`", name.replace('`', "``"))),
             Self::Postgresql => Ok(format!("\"{}\"", name.replace('"', "\"\""))),
         }
     }
@@ -320,7 +321,7 @@ pub fn is_read_only_statement(dialect: SqlDialect, sql: &str) -> bool {
 }
 
 pub fn is_unconfirmed_read(dialect: SqlDialect, sql: &str) -> bool {
-    if dialect == SqlDialect::Mysql {
+    if dialect != SqlDialect::Postgresql {
         return false;
     }
     use sqlparser::ast::{SetExpr, Statement};
@@ -606,7 +607,9 @@ pub fn explain_sql(dialect: SqlDialect, sql: &str) -> AppResult<String> {
         ));
     }
     match dialect {
-        SqlDialect::Postgresql | SqlDialect::Mysql => Ok(format!("EXPLAIN {statement}")),
+        SqlDialect::Postgresql | SqlDialect::Mysql | SqlDialect::Mariadb => {
+            Ok(format!("EXPLAIN {statement}"))
+        }
     }
 }
 

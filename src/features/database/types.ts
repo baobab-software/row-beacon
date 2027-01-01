@@ -126,7 +126,7 @@ export interface EngineDefinition {
   available: boolean;
   comingSoon: boolean;
   capabilities: EngineCapabilities;
-  dialect: "postgresql" | "mysql" | null;
+  dialect: "postgresql" | "mysql" | "mariadb" | null;
 }
 
 export interface ParsedConnectionUrl {

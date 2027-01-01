@@ -31,7 +31,7 @@ fn mysql_dialect_handles_reserved_names_and_scripts() {
         "`order ``café```"
     );
     assert_eq!(
-        query::statements("SELECT 'one;two'; SELECT 2;", false)
+        query::statements(SqlDialect::Mysql, "SELECT 'one;two'; SELECT 2;", false)
             .unwrap()
             .len(),
         2
@@ -43,14 +43,17 @@ fn mysql_dialect_handles_reserved_names_and_scripts() {
         "START TRANSACTION",
         "CALL modify_data()",
     ] {
-        assert!(query::statements(sql, false).is_err(), "{sql}");
+        assert!(
+            query::statements(SqlDialect::Mysql, sql, false).is_err(),
+            "{sql}"
+        );
     }
-    assert!(query::statements("SELECT 1; SELECT 2", true).is_err());
+    assert!(query::statements(SqlDialect::Mysql, "SELECT 1; SELECT 2", true).is_err());
 }
 
 #[test]
 fn mysql_numeric_filters_preserve_literal_precision() {
-    use metadata::decimal_dimensions;
+    let decimal_dimensions = |value: &str| metadata::decimal_dimensions(value, 30);
 
     assert_eq!(decimal_dimensions("18446744073709551615"), Some((20, 0)));
     assert_eq!(decimal_dimensions("-0.500001"), Some((7, 6)));
@@ -72,7 +75,7 @@ async fn mysql_connection_catalog_results_paging_and_transactions() {
     let Some((config, password)) = fixture("ROWBEACON_MYSQL_URL") else {
         return;
     };
-    let adapter = MysqlAdapter;
+    let adapter = MysqlProtocolAdapter::MYSQL;
     let report = adapter.test(&config, &password).await.unwrap();
     assert!(report.success);
     assert_eq!(report.database_name.as_deref(), Some("rowbeacon_test"));
@@ -303,14 +306,14 @@ async fn mysql_protected_profiles_require_a_reader_and_block_ad_hoc_sql() {
     let mut unsafe_config = config;
     unsafe_config.read_only = true;
     assert_eq!(
-        MysqlAdapter
+        MysqlProtocolAdapter::MYSQL
             .test(&unsafe_config, &password)
             .await
             .unwrap_err()
             .code,
         ErrorCode::ReadOnlyConnection
     );
-    let reader = MysqlAdapter
+    let reader = MysqlProtocolAdapter::MYSQL
         .connect(&readonly, &reader_password)
         .await
         .unwrap();
@@ -350,12 +353,15 @@ async fn mysql_verified_tls_checks_trust_and_hostname() {
         return;
     };
     assert_eq!(config.ssl_mode, SslMode::VerifyFull);
-    let report = MysqlAdapter.test(&config, &password).await.unwrap();
+    let report = MysqlProtocolAdapter::MYSQL
+        .test(&config, &password)
+        .await
+        .unwrap();
     assert_eq!(report.ssl_status.as_deref(), Some("encrypted"));
     let mut mismatch = config;
     mismatch.host = "127.0.0.1".to_owned();
     assert_eq!(
-        MysqlAdapter
+        MysqlProtocolAdapter::MYSQL
             .test(&mismatch, &password)
             .await
             .unwrap_err()

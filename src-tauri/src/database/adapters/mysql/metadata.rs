@@ -22,15 +22,15 @@ const GRAPH_KEYS: usize = 5_000;
 fn within(count: usize, limit: usize) -> AppResult<()> {
     if count > limit {
         return Err(AppError::validation(
-            "The MySQL catalog exceeds RowBeacon's metadata limit. Select a smaller scope.",
+            "The database catalog exceeds RowBeacon's metadata limit. Select a smaller scope.",
         ));
     }
     Ok(())
 }
 
-fn object(database: &str, name: String, kind: ObjectKind) -> ObjectRef {
+fn object(engine: Engine, database: &str, name: String, kind: ObjectKind) -> ObjectRef {
     ObjectRef {
-        engine: Engine::Mysql,
+        engine,
         database: database.to_owned(),
         schema: database.to_owned(),
         name,
@@ -66,13 +66,14 @@ pub(super) async fn databases(pool: &MySqlPool) -> AppResult<Vec<String>> {
 }
 
 pub(super) async fn objects(
+    engine: Engine,
     pool: &MySqlPool,
     database: &str,
     relations_only: bool,
 ) -> AppResult<Vec<ObjectSummary>> {
     let rows = sqlx::query("SELECT TABLE_NAME AS name, TABLE_TYPE AS object_type,
             CONCAT_WS(' · ', ENGINE, TABLE_COLLATION) AS detail, LEFT(TABLE_COMMENT, 1024) AS comment
-        FROM INFORMATION_SCHEMA.TABLES WHERE BINARY TABLE_SCHEMA = BINARY ?
+        FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE IN ('BASE TABLE', 'VIEW', 'SYSTEM VERSIONED') AND BINARY TABLE_SCHEMA = BINARY ?
         UNION ALL
         SELECT ROUTINE_NAME, ROUTINE_TYPE, NULL, LEFT(ROUTINE_COMMENT, 1024)
         FROM INFORMATION_SCHEMA.ROUTINES WHERE NOT ? AND BINARY ROUTINE_SCHEMA = BINARY ?
@@ -81,7 +82,7 @@ pub(super) async fn objects(
     within(rows.len(), OBJECTS)?;
     rows.iter()
         .map(|row| {
-            let object = object(database, field(row, "name")?, kind(row)?);
+            let object = object(engine, database, field(row, "name")?, kind(row)?);
             Ok(ObjectSummary {
                 id: object.stable_id(),
                 database: object.database,
@@ -102,7 +103,8 @@ async fn column_rows(
 ) -> AppResult<Vec<MySqlRow>> {
     sqlx::query("SELECT TABLE_NAME AS table_name, COLUMN_NAME AS name, COLUMN_TYPE AS datatype,
             DATA_TYPE AS udt, IS_NULLABLE AS nullable, CAST(ORDINAL_POSITION AS SIGNED) AS ordinal,
-            LEFT(COLUMN_DEFAULT, 4096) AS default_value, EXTRA AS extra, COLUMN_KEY AS key_type,
+            LEFT(COLUMN_DEFAULT, 4096) AS default_value, EXTRA AS extra,
+            CAST(COALESCE(GENERATION_EXPRESSION <> '', FALSE) AS SIGNED) AS is_generated, COLUMN_KEY AS key_type,
             CAST(CHARACTER_MAXIMUM_LENGTH AS SIGNED) AS character_limit,
             CAST(NUMERIC_PRECISION AS SIGNED) AS numeric_precision, CAST(NUMERIC_SCALE AS SIGNED) AS numeric_scale,
             LEFT(COLUMN_COMMENT, 1024) AS comment
@@ -122,7 +124,7 @@ fn column(row: &MySqlRow) -> AppResult<ColumnInfo> {
         nullable: field::<&str>(row, "nullable")? == "YES",
         default_value: field(row, "default_value")?,
         is_identity: extra.contains("auto_increment"),
-        is_generated: extra.contains("VIRTUAL GENERATED") || extra.contains("STORED GENERATED"),
+        is_generated: field::<i64>(row, "is_generated")? != 0,
         is_primary_key: field::<&str>(row, "key_type")? == "PRI",
         character_maximum_length: field(row, "character_limit")?,
         numeric_precision: field::<Option<i64>>(row, "numeric_precision")?.map(|n| n as i32),
@@ -135,6 +137,7 @@ type Constraint = (ObjectRef, ConstraintInfo);
 type ConstraintId = (String, String, String, String);
 
 async fn constraints(
+    engine: Engine,
     pool: &MySqlPool,
     database: &str,
     table: Option<&str>,
@@ -191,7 +194,9 @@ async fn constraints(
     within(grouped.len(), GRAPH_KEYS)?;
     Ok(grouped
         .into_iter()
-        .map(|((catalog, table, _, _), key)| (object(&catalog, table, ObjectKind::Table), key))
+        .map(|((catalog, table, _, _), key)| {
+            (object(engine, &catalog, table, ObjectKind::Table), key)
+        })
         .collect())
 }
 
@@ -215,10 +220,11 @@ fn relationship(source: &ObjectRef, key: &ConstraintInfo) -> Option<ForeignKeyRe
 }
 
 pub(super) async fn relationships(
+    engine: Engine,
     pool: &MySqlPool,
     database: &str,
 ) -> AppResult<Vec<ForeignKeyRelationship>> {
-    Ok(constraints(pool, database, None)
+    Ok(constraints(engine, pool, database, None)
         .await?
         .iter()
         .filter_map(|(source, key)| relationship(source, key))
@@ -230,9 +236,9 @@ async fn relation(pool: &MySqlPool, database: &str, table: &str) -> AppResult<My
     sqlx::query("SELECT TABLE_TYPE AS object_type, ENGINE AS engine,
             CAST(TABLE_ROWS AS SIGNED) AS estimated_rows, CAST(DATA_LENGTH AS SIGNED) AS table_bytes,
             CAST(INDEX_LENGTH AS SIGNED) AS index_bytes
-        FROM INFORMATION_SCHEMA.TABLES WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?")
+        FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE IN ('BASE TABLE', 'VIEW', 'SYSTEM VERSIONED') AND BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?")
         .bind(database).bind(table).fetch_optional(pool).await.map_err(driver_error)?
-        .ok_or_else(|| AppError::new(ErrorCode::DatabaseObjectNotFound, "The MySQL table or view is unavailable. Refresh the catalog."))
+        .ok_or_else(|| AppError::new(ErrorCode::DatabaseObjectNotFound, "The table or view is unavailable. Refresh the catalog."))
 }
 
 async fn indexes(pool: &MySqlPool, database: &str, table: &str) -> AppResult<Vec<IndexInfo>> {
@@ -268,6 +274,7 @@ async fn indexes(pool: &MySqlPool, database: &str, table: &str) -> AppResult<Vec
 }
 
 pub(super) async fn describe(
+    engine: Engine,
     pool: &MySqlPool,
     database: &str,
     table: &str,
@@ -275,14 +282,14 @@ pub(super) async fn describe(
     let row = relation(pool, database, table).await?;
     let (rows, keys, indexes) = tokio::try_join!(
         column_rows(pool, database, Some(table)),
-        constraints(pool, database, Some(table)),
+        constraints(engine, pool, database, Some(table)),
         indexes(pool, database, table)
     )?;
     within(rows.len(), GRAPH_COLUMNS)?;
     let table_bytes = field::<Option<i64>>(&row, "table_bytes")?;
     let index_bytes = field::<Option<i64>>(&row, "index_bytes")?;
     Ok(TableStructure {
-        object: object(database, table.to_owned(), kind(&row)?),
+        object: object(engine, database, table.to_owned(), kind(&row)?),
         columns: rows.iter().map(column).collect::<AppResult<_>>()?,
         relationships: keys
             .iter()
@@ -312,11 +319,15 @@ pub(super) async fn describe(
     })
 }
 
-pub(super) async fn graph(pool: &MySqlPool, database: &str) -> AppResult<SchemaGraph> {
+pub(super) async fn graph(
+    engine: Engine,
+    pool: &MySqlPool,
+    database: &str,
+) -> AppResult<SchemaGraph> {
     let (objects, columns, keys) = tokio::try_join!(
-        objects(pool, database, true),
+        objects(engine, pool, database, true),
         column_rows(pool, database, None),
-        constraints(pool, database, None)
+        constraints(engine, pool, database, None)
     )?;
     let mut tables: BTreeMap<_, _> = objects
         .into_iter()
@@ -325,7 +336,7 @@ pub(super) async fn graph(pool: &MySqlPool, database: &str) -> AppResult<SchemaG
             (
                 table.name.clone(),
                 SchemaTable {
-                    object: table.reference(Engine::Mysql),
+                    object: table.reference(engine),
                     columns: Vec::new(),
                     keys: Vec::new(),
                 },
@@ -368,7 +379,12 @@ pub(super) async fn graph(pool: &MySqlPool, database: &str) -> AppResult<SchemaG
                 if edge.source_columns.len() != edge.target_columns.len() {
                     return Err(AppError::internal());
                 }
-                let target = object(&edge.target_schema, edge.target_table, ObjectKind::Table);
+                let target = object(
+                    engine,
+                    &edge.target_schema,
+                    edge.target_table,
+                    ObjectKind::Table,
+                );
                 for node in [&source, &target] {
                     if node.database != database || !tables.contains_key(&node.name) {
                         endpoints.insert(node.clone());
@@ -396,7 +412,7 @@ pub(super) async fn graph(pool: &MySqlPool, database: &str) -> AppResult<SchemaG
     }
     within(tables.len() + endpoints.len(), GRAPH_NODES)?;
     Ok(SchemaGraph {
-        engine: Engine::Mysql,
+        engine,
         database: database.to_owned(),
         schema: None,
         captured_at: chrono::Utc::now().to_rfc3339(),
@@ -406,6 +422,7 @@ pub(super) async fn graph(pool: &MySqlPool, database: &str) -> AppResult<SchemaG
 }
 
 pub(super) async fn browse(
+    dialect: SqlDialect,
     pool: &MySqlPool,
     database: &str,
     request: &TableBrowseRequest,
@@ -423,10 +440,13 @@ pub(super) async fn browse(
         ));
     }
     let row = relation(pool, database, &request.table).await?;
-    if protected && field::<Option<&str>>(&row, "engine")? != Some("InnoDB") {
+    if protected
+        && (field::<Option<&str>>(&row, "engine")? != Some("InnoDB")
+            || field::<&str>(&row, "object_type")? != "BASE TABLE")
+    {
         return Err(AppError::new(
             ErrorCode::ReadOnlyConnection,
-            "Protected MySQL profiles can browse base InnoDB tables only.",
+            "Protected profiles can browse base InnoDB tables only.",
         ));
     }
     let (rows, indexes) = tokio::try_join!(
@@ -443,14 +463,14 @@ pub(super) async fn browse(
     let attribute = |name: &str| {
         attributes
             .get(name)
-            .ok_or_else(|| AppError::validation("Choose an existing MySQL column."))
+            .ok_or_else(|| AppError::validation("Choose an existing column."))
     };
-    let database = SqlDialect::Mysql.quote_identifier(database)?;
-    let table = SqlDialect::Mysql.quote_identifier(&request.table)?;
+    let database = dialect.quote_identifier(database)?;
+    let table = dialect.quote_identifier(&request.table)?;
     let mut sql = QueryBuilder::<MySql>::new(format!("SELECT * FROM {database}.{table}"));
     for (index, filter) in request.filters.iter().enumerate() {
         let info = attribute(&filter.column)?;
-        let field = SqlDialect::Mysql.quote_identifier(&filter.column)?;
+        let field = dialect.quote_identifier(&filter.column)?;
         sql.push(if index == 0 { " WHERE " } else { " AND " });
         let value = filter.value.as_deref().unwrap_or("");
         if value.len() > 65_536 {
@@ -502,10 +522,15 @@ pub(super) async fn browse(
                 ) {
                     // Use the literal's precision and scale so MySQL compares the
                     // exact bound value without rounding it to the column's scale.
-                    let (precision, scale) = decimal_dimensions(value).ok_or_else(|| {
-                        AppError::validation(
-                            "Enter a decimal filter value with up to 65 digits and 30 decimal places.",
-                        )
+                    let max_scale = if dialect == SqlDialect::Mariadb {
+                        38
+                    } else {
+                        30
+                    };
+                    let (precision, scale) = decimal_dimensions(value, max_scale).ok_or_else(|| {
+                        AppError::validation(format!(
+                            "Enter a decimal filter value with up to 65 digits and {max_scale} decimal places."
+                        ))
                     })?;
                     sql.push("CAST(")
                         .push_bind(value)
@@ -521,7 +546,7 @@ pub(super) async fn browse(
     for sort in &request.sort {
         attribute(&sort.column)?;
         used.insert(sort.column.as_str());
-        let name = SqlDialect::Mysql.quote_identifier(&sort.column)?;
+        let name = dialect.quote_identifier(&sort.column)?;
         if let Some(first) = sort.nulls_first {
             order.push(format!(
                 "{name} IS NULL {}",
@@ -545,7 +570,7 @@ pub(super) async fn browse(
     if let Some(identity) = identity {
         for name in &identity.columns {
             if used.insert(name) {
-                order.push(SqlDialect::Mysql.quote_identifier(name)?);
+                order.push(dialect.quote_identifier(name)?);
             }
         }
     }
@@ -561,24 +586,52 @@ pub(super) async fn browse(
     // A timeout drops the physical connection rather than returning a busy stream.
     connection.close_on_drop();
     if protected {
+        if dialect == SqlDialect::Mariadb {
+            super::connection::verify_read_only_grants(&mut connection, Engine::Mariadb).await?;
+        }
         connection
             .execute("START TRANSACTION READ ONLY")
             .await
             .map_err(driver_error)?;
     }
-    let columns = values::columns(
+    let mut columns = values::columns(
         connection
             .describe(sql.sql())
             .await
             .map_err(driver_error)?
             .columns(),
     );
+    if dialect == SqlDialect::Mariadb {
+        // SQLx reports binary-collated text as binary. The browse query selects
+        // known table columns, so distinguish text (including JSON) using the catalog.
+        for column in &mut columns {
+            let Some(info) = attributes.get(&column.name) else {
+                continue;
+            };
+            if !matches!(
+                column.type_name.as_str(),
+                "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB"
+            ) {
+                continue;
+            }
+            let text_kind = match info.udt_name.as_str() {
+                "char" => "CHAR",
+                "varchar" => "VARCHAR",
+                "tinytext" => "TINYTEXT",
+                "text" => "TEXT",
+                "mediumtext" => "MEDIUMTEXT",
+                "longtext" => "LONGTEXT",
+                _ => continue,
+            };
+            column.type_name = text_kind.to_owned();
+        }
+    }
     let mut stream = sql.build().fetch(&mut *connection);
     let mut rows = Vec::new();
     let mut bytes = 0;
     let mut has_more = false;
     while let Some(row) = stream.try_next().await.map_err(driver_error)? {
-        let cells = values::decode(&row);
+        let cells = values::decode(&row, Some(&columns));
         bytes += cells.iter().map(DbValue::estimated_bytes).sum::<usize>();
         if rows.len() >= limit as usize || bytes > MAX_RESULT_BYTES {
             has_more = true;
@@ -597,13 +650,13 @@ pub(super) async fn browse(
     })
 }
 
-pub(super) fn decimal_dimensions(value: &str) -> Option<(usize, usize)> {
+pub(super) fn decimal_dimensions(value: &str, max_scale: usize) -> Option<(usize, usize)> {
     let value = value.strip_prefix(['+', '-']).unwrap_or(value);
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
     let precision = whole.len() + fraction.len();
     let scale = fraction.len();
     ((1..=65).contains(&precision)
-        && scale <= 30
+        && scale <= max_scale
         && whole
             .bytes()
             .chain(fraction.bytes())

@@ -1,3 +1,4 @@
+import { engines } from "../database/engines";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Database,
@@ -108,6 +109,7 @@ function ErdWorkspace({
   params: URLSearchParams;
   theme: WorkspaceTheme;
 }) {
+  const { engineCapabilities } = useDatabaseWorkspace();
   const catalog = useCatalog(true, {
     initialDatabase: params.get("database") ?? undefined,
   });
@@ -144,6 +146,9 @@ function ErdWorkspace({
   const pending = useRef("");
   const mounted = useRef(true);
   const supported = catalog.capabilities?.supportsSchemaGraph === true;
+  const canCaptureEvidence =
+    diagram &&
+    engineCapabilities(diagram.graph.engine)?.supportsInvestigations === true;
   const refresh = Boolean(
     diagram &&
     !snapshot &&
@@ -417,7 +422,7 @@ function ErdWorkspace({
   }
 
   async function captureEvidence() {
-    if (!diagram || diagram.graph.engine === "mysql" || !caseId) return;
+    if (!diagram || !canCaptureEvidence || !caseId) return;
     const item = await invoke<EvidenceItem>("evidence_capture_schema_diagram", {
       investigationId: caseId,
       snapshot: {
@@ -739,10 +744,11 @@ function ErdWorkspace({
               selectRelationship={selectRelationship}
               collapse={() => setInspector(false)}
               investigation={
-                diagram.graph.engine === "mysql" ? (
+                !canCaptureEvidence ? (
                   <p className="text-xs text-workspace-secondary">
                     Capturing ERD evidence in investigations is unavailable for
-                    MySQL. You can save or export the diagram.
+                    {engines[diagram.graph.engine].label}. You can save or
+                    export the diagram.
                   </p>
                 ) : (
                   investigation

@@ -136,13 +136,20 @@ pub fn is_hex_color(value: &str) -> bool {
 pub fn parse_connection_url(value: &str) -> AppResult<ParsedConnectionUrl> {
     let value = value.trim();
     if value.is_empty() {
-        return Err(invalid_url("Enter a PostgreSQL or MySQL connection URL."));
+        return Err(invalid_url(
+            "Enter a PostgreSQL, MySQL or MariaDB connection URL.",
+        ));
     }
     let url = Url::parse(value).map_err(|_| invalid_url("Enter a valid connection URL."))?;
     let engine = match url.scheme() {
         "postgres" | "postgresql" => Engine::Postgresql,
         "mysql" => Engine::Mysql,
-        _ => return Err(invalid_url("Use a PostgreSQL or MySQL connection URL.")),
+        "mariadb" => Engine::Mariadb,
+        _ => {
+            return Err(invalid_url(
+                "Use a PostgreSQL, MySQL or MariaDB connection URL.",
+            ));
+        }
     };
     if url.fragment().is_some() {
         return Err(invalid_url("Connection URLs cannot contain a fragment."));
@@ -323,7 +330,7 @@ mod tests {
     fn rejects_unsupported_url_schemes() {
         assert_eq!(
             parse_connection_url(&connection_url(
-                "mariadb",
+                "sqlserver",
                 "user",
                 "example",
                 "localhost",

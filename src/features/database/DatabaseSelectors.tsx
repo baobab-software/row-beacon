@@ -28,7 +28,7 @@ export function DatabaseSelectors({
   const databases = [
     ...new Set([catalog.database, ...catalog.databases].filter(Boolean)),
   ];
-  const showSchema = catalog.profile?.config.engine !== "mysql";
+  const showSchema = catalog.capabilities?.supportsSchemas !== false;
   return (
     <div
       className={`grid gap-2.5 ${showSchema ? "@min-[31rem]:grid-cols-3" : "@min-[31rem]:grid-cols-2"} ${labels ? "" : "max-w-[46rem]"}`}

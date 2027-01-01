@@ -24,6 +24,10 @@ export const engines = {
   { label: string; port: number | null; logo: string }
 >;
 
+export function usesMysqlProtocol(engine?: Engine) {
+  return engine === "mysql" || engine === "mariadb";
+}
+
 export const engineOptions = Object.keys(engines) as Engine[];
 
 export const environments = {
@@ -77,7 +81,7 @@ export function connectionLocation(config: ConnectionConfig) {
 }
 
 /**
- * Validate connection URLs in the backend. MySQL passwords are read from
+ * Validate connection URLs in the backend. MySQL and MariaDB passwords are read from
  * the original form value so the parser never echoes them over IPC.
  */
 export async function importConnectionUrl(
@@ -93,10 +97,9 @@ export async function importConnectionUrl(
       parsed.config.host ||
       ""
     ).slice(0, 100),
-    password:
-      parsed.config.engine === "mysql"
-        ? decodeURIComponent(new URL(value.trim()).password)
-        : (parsed.password ?? undefined),
+    password: usesMysqlProtocol(parsed.config.engine)
+      ? decodeURIComponent(new URL(value.trim()).password)
+      : (parsed.password ?? undefined),
     rememberPassword: true,
   };
 }

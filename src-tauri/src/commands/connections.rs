@@ -223,7 +223,10 @@ pub async fn parse_connection_url(
     input: ParseConnectionUrlInput,
 ) -> AppResult<ParsedConnectionUrl> {
     let mut parsed = validation::parse_connection_url(&input.url)?;
-    if parsed.config.engine == crate::database::model::Engine::Mysql {
+    if matches!(
+        parsed.config.engine,
+        crate::database::model::Engine::Mysql | crate::database::model::Engine::Mariadb
+    ) {
         // The wizard already has the original URI and can decode its password.
         parsed.password = None;
     }

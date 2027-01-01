@@ -637,6 +637,9 @@ pub fn system_prompt(task: Task, dialect: SqlDialect) -> String {
         SqlDialect::Mysql => {
             "Use the MySQL dialect. Provide explanations and any read-only SELECT suggestions as text in the answer. Return an empty sql property. Query execution approval is unavailable for this engine."
         }
+        SqlDialect::Mariadb => {
+            "Use the MariaDB dialect. Provide explanations and any read-only SELECT suggestions as text in the answer. Return an empty sql property. Query execution approval is unavailable for this engine."
+        }
         SqlDialect::Postgresql => {
             "Use the PostgreSQL dialect. SQL must be a single SELECT with schema-qualified relations, no CTEs, writes, locking, or user-defined function calls. Use pg_catalog.count, pg_catalog.sum, pg_catalog.min, pg_catalog.max or pg_catalog.avg for aggregation."
         }

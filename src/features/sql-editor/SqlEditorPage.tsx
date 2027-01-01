@@ -1,3 +1,4 @@
+import { usesMysqlProtocol } from "../database/engines";
 import type { EditorView } from "@codemirror/view";
 import {
   AlertCircle,
@@ -75,8 +76,9 @@ export default function SqlEditorPage({
   const capabilities = workspace.sessions.find(
     (session) => session.connectionId === catalog.profile?.id,
   )?.capabilities;
-  const protectedMysql =
-    catalog.profile?.config.engine === "mysql" &&
+  const protectedCatalogOnly =
+    catalog.profile &&
+    usesMysqlProtocol(catalog.profile.config.engine) &&
     (catalog.profile.config.readOnly ||
       catalog.profile.environment === "production");
   const [tabs, setTabs] = useState<QueryTab[]>([{ id: 1, sql: "" }]);
@@ -198,7 +200,7 @@ export default function SqlEditorPage({
 
   async function run(explain = false) {
     if (
-      protectedMysql ||
+      protectedCatalogOnly ||
       !catalog.profile ||
       !catalog.connected ||
       (explain && !capabilities?.supportsQueryExplain) ||
@@ -360,8 +362,8 @@ export default function SqlEditorPage({
           />
         </section>
       )}
-      {protectedMysql && (
-        <Feedback message="Protected MySQL profiles support catalog inspection and table browsing in Data Explorer." />
+      {protectedCatalogOnly && (
+        <Feedback message="Protected profiles for this engine support catalog inspection and table browsing in Data Explorer." />
       )}
       <DatabaseSelectors
         catalog={catalog}
@@ -544,7 +546,7 @@ export default function SqlEditorPage({
             title="Run selected SQL or the current tab (Ctrl/Cmd + Enter)"
             disabled={
               !catalog.connected ||
-              protectedMysql ||
+              protectedCatalogOnly ||
               Boolean(operation) ||
               transactionBusy ||
               !tab.sql.trim()
@@ -714,7 +716,7 @@ export default function SqlEditorPage({
                 onClick={() => void run(true)}
                 disabled={
                   !catalog.connected ||
-                  protectedMysql ||
+                  protectedCatalogOnly ||
                   !tab.sql.trim() ||
                   Boolean(operation)
                 }

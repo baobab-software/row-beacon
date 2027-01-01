@@ -14,12 +14,15 @@ pub(super) fn columns(columns: &[MySqlColumn]) -> Vec<ColumnMeta> {
         .collect()
 }
 
-pub(super) fn decode(row: &MySqlRow) -> Vec<DbValue> {
+pub(super) fn decode(row: &MySqlRow, columns: Option<&[ColumnMeta]>) -> Vec<DbValue> {
     row.columns()
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            let kind = column.type_info().name();
+            let kind = columns.and_then(|columns| columns.get(index)).map_or_else(
+                || column.type_info().name(),
+                |column| column.type_name.as_str(),
+            );
             if row.try_get_raw(index).is_ok_and(|value| value.is_null()) {
                 // SQLx reports zero dates as null, but the wire value still has bytes.
                 if matches!(kind, "DATE" | "DATETIME" | "TIMESTAMP")

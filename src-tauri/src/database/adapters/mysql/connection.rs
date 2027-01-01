@@ -4,7 +4,7 @@ use crate::database::{
     adapter::DatabaseConnection,
     capabilities::EngineCapabilities,
     metadata::*,
-    model::{ConnectionConfig, ServerInfo},
+    model::{ConnectionConfig, Engine, ServerInfo},
     query::{QueryRequest, QueryResult, SqlDialect, TransactionStatus, validate_identifier},
     schema_graph::SchemaGraph,
 };
@@ -22,21 +22,37 @@ struct Transaction {
 pub(super) struct MysqlSession {
     pool: MySqlPool,
     info: ServerInfo,
+    engine: Engine,
+    dialect: SqlDialect,
     read_only: bool,
     timeout: u32,
     transaction: Mutex<Option<Transaction>>,
 }
 
-pub(super) async fn verify_read_only_grants(connection: &mut MySqlConnection) -> AppResult<()> {
+pub(super) async fn verify_read_only_grants(
+    connection: &mut MySqlConnection,
+    engine: Engine,
+) -> AppResult<()> {
     let grants: Vec<String> = sqlx::query_scalar("SHOW GRANTS")
-        .fetch_all(connection)
+        .fetch_all(&mut *connection)
         .await
         .map_err(driver_error)?;
-    let select_only = grants.iter().all(|grant| {
+    // MariaDB can include authentication details in SHOW GRANTS output.
+    let select_only = |grant: &str| {
         (grant.starts_with("GRANT USAGE ON ") || grant.starts_with("GRANT SELECT ON "))
             && !grant.contains("WITH GRANT OPTION")
-    });
-    if select_only
+    };
+    let public_is_read_only = if engine == Engine::Mariadb {
+        let public: Vec<String> = sqlx::query_scalar("SHOW GRANTS FOR PUBLIC")
+            .fetch_all(connection)
+            .await
+            .map_err(driver_error)?;
+        public.iter().all(|grant| select_only(grant))
+    } else {
+        true
+    };
+    if public_is_read_only
+        && grants.iter().all(|grant| select_only(grant))
         && grants
             .iter()
             .any(|grant| grant.starts_with("GRANT SELECT ON "))
@@ -45,16 +61,23 @@ pub(super) async fn verify_read_only_grants(connection: &mut MySqlConnection) ->
     } else {
         Err(AppError::new(
             ErrorCode::ReadOnlyConnection,
-            "Protected MySQL profiles require a dedicated account with direct SELECT grants only. Roles and grant options are unsupported.",
+            "Protected profiles require a dedicated account with direct SELECT grants only. Roles and grant options are unsupported.",
         ))
     }
 }
 
 impl MysqlSession {
-    pub(super) fn new(pool: MySqlPool, info: ServerInfo, config: &ConnectionConfig) -> Self {
+    pub(super) fn new(
+        pool: MySqlPool,
+        info: ServerInfo,
+        config: &ConnectionConfig,
+        dialect: SqlDialect,
+    ) -> Self {
         Self {
             pool,
             info,
+            engine: config.engine,
+            dialect,
             timeout: config.query_timeout_ms,
             read_only: config.read_only,
             transaction: Mutex::new(None),
@@ -69,10 +92,10 @@ impl MysqlSession {
         let name = database
             .filter(|value| !value.is_empty())
             .unwrap_or(&self.info.database_name);
-        validate_identifier(name, "MySQL database")?;
+        validate_identifier(name, "database")?;
         if schema.is_some_and(|schema| !schema.is_empty() && schema != name) {
             return Err(AppError::validation(
-                "MySQL uses one database per catalog context.",
+                "Select a single database for this catalog context.",
             ));
         }
         Ok(name)
@@ -86,8 +109,12 @@ impl MysqlSession {
         Ok(connection)
     }
 
-    async fn select_database(connection: &mut MySqlConnection, database: &str) -> AppResult<()> {
-        let quoted = SqlDialect::Mysql.quote_identifier(database)?;
+    async fn select_database(
+        &self,
+        connection: &mut MySqlConnection,
+        database: &str,
+    ) -> AppResult<()> {
+        let quoted = self.dialect.quote_identifier(database)?;
         let statement = format!("USE {quoted}");
         connection
             .execute(statement.as_str())
@@ -128,7 +155,7 @@ impl DatabaseConnection for MysqlSession {
         &self.info
     }
     fn dialect(&self) -> SqlDialect {
-        SqlDialect::Mysql
+        self.dialect
     }
     fn capabilities(&self) -> EngineCapabilities {
         CAPABILITIES
@@ -156,11 +183,11 @@ impl DatabaseConnection for MysqlSession {
         if self.read_only {
             return Err(AppError::new(
                 ErrorCode::ReadOnlyConnection,
-                "Protected MySQL profiles permit catalog inspection and table browsing. Ad hoc SQL is unavailable.",
+                "Protected profiles permit catalog inspection and table browsing. Ad hoc SQL is unavailable.",
             ));
         }
         let database = self.database(request.database.as_deref(), request.schema.as_deref())?;
-        let statements = query::statements(&request.sql, request.explain)?;
+        let statements = query::statements(self.dialect, &request.sql, request.explain)?;
         let timeout = request.timeout_ms.unwrap_or(self.timeout).min(self.timeout);
         let rows = request.effective_max_rows();
         let start = Instant::now();
@@ -168,7 +195,7 @@ impl DatabaseConnection for MysqlSession {
         let result = if let Some(tx) = transaction.as_mut() {
             if tx.database != database || statements.len() != 1 {
                 return Err(AppError::validation(
-                    "An active MySQL transaction requires one statement on its original database.",
+                    "An active transaction requires one statement on its original database.",
                 ));
             }
             let result = limited(timeout, query::run(&mut tx.connection, &statements, rows)).await;
@@ -182,7 +209,7 @@ impl DatabaseConnection for MysqlSession {
             let mut connection = self.acquire().await?;
             drop(transaction);
             limited(timeout, async {
-                Self::select_database(&mut connection, database).await?;
+                self.select_database(&mut connection, database).await?;
                 query::run(&mut connection, &statements, rows).await
             })
             .await
@@ -202,13 +229,11 @@ impl DatabaseConnection for MysqlSession {
         let database = self.database(database, None)?;
         let mut guard = self.transaction.lock().await;
         if guard.is_some() {
-            return Err(AppError::validation(
-                "A MySQL transaction is already active.",
-            ));
+            return Err(AppError::validation("A transaction is already active."));
         }
         let tx = limited(self.timeout, async {
             let mut connection = self.acquire().await?;
-            Self::select_database(&mut connection, database).await?;
+            self.select_database(&mut connection, database).await?;
             let statement = if self.read_only {
                 "START TRANSACTION READ ONLY"
             } else {
@@ -258,7 +283,7 @@ impl DatabaseConnection for MysqlSession {
         let database = self.database(Some(database), schema)?;
         limited(
             self.timeout,
-            metadata::objects(&self.pool, database, relations_only),
+            metadata::objects(self.engine, &self.pool, database, relations_only),
         )
         .await
     }
@@ -271,7 +296,7 @@ impl DatabaseConnection for MysqlSession {
         let database = self.database(Some(database), Some(schema))?;
         limited(
             self.timeout,
-            metadata::describe(&self.pool, database, table),
+            metadata::describe(self.engine, &self.pool, database, table),
         )
         .await
     }
@@ -281,17 +306,25 @@ impl DatabaseConnection for MysqlSession {
         schema: Option<&str>,
     ) -> AppResult<Vec<ForeignKeyRelationship>> {
         let database = self.database(Some(database), schema)?;
-        limited(self.timeout, metadata::relationships(&self.pool, database)).await
+        limited(
+            self.timeout,
+            metadata::relationships(self.engine, &self.pool, database),
+        )
+        .await
     }
     async fn schema_graph(&self, database: &str, schema: Option<&str>) -> AppResult<SchemaGraph> {
         let database = self.database(Some(database), schema)?;
-        limited(self.timeout, metadata::graph(&self.pool, database)).await
+        limited(
+            self.timeout,
+            metadata::graph(self.engine, &self.pool, database),
+        )
+        .await
     }
     async fn browse_table(&self, request: &TableBrowseRequest) -> AppResult<BrowseResult> {
         let database = self.database(request.database.as_deref(), Some(&request.schema))?;
         limited(
             self.timeout,
-            metadata::browse(&self.pool, database, request, self.read_only),
+            metadata::browse(self.dialect, &self.pool, database, request, self.read_only),
         )
         .await
     }

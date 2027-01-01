@@ -148,13 +148,21 @@ jobs:
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
-  mysql-integration:
-    name: MySQL ${{ matrix.mysql }} integration
+  mysql-protocol-integration:
+    name: ${{ matrix.engine }} ${{ matrix.version }} integration
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
-        mysql: ["8.0", "8.4"]
+        include:
+          - engine: MySQL
+            version: "8.0"
+          - engine: MySQL
+            version: "8.4"
+          - engine: MariaDB
+            version: "10.11"
+          - engine: MariaDB
+            version: "11.4"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -166,13 +174,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libssl-dev build-essential
       - name: Verify MySQL catalog, TLS and queries
+        if: matrix.engine == 'MySQL'
         env:
-          MYSQL_TEST_VERSION: ${{ matrix.mysql }}
+          MYSQL_TEST_VERSION: ${{ matrix.version }}
         run: bash tests/mysql/run-integration.sh
+      - name: Verify MariaDB catalog, TLS and queries
+        if: matrix.engine == 'MariaDB'
+        env:
+          MARIADB_TEST_VERSION: ${{ matrix.version }}
+        run: bash tests/mariadb/run-integration.sh
 
   release:
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
-    needs: [build, postgres-integration, mysql-integration]
+    needs: [build, postgres-integration, mysql-protocol-integration]
     runs-on: ubuntu-latest
     permissions:
       contents: write

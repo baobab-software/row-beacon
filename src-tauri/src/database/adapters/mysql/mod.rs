@@ -20,7 +20,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub struct MysqlAdapter;
+pub struct MysqlProtocolAdapter {
+    engine: Engine,
+    dialect: SqlDialect,
+}
+
+impl MysqlProtocolAdapter {
+    pub const MYSQL: Self = Self {
+        engine: Engine::Mysql,
+        dialect: SqlDialect::Mysql,
+    };
+    pub const MARIADB: Self = Self {
+        engine: Engine::Mariadb,
+        dialect: SqlDialect::Mariadb,
+    };
+}
 
 const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     supports_ssl: true,
@@ -40,7 +54,7 @@ const CAPABILITIES: EngineCapabilities = EngineCapabilities {
 fn unsupported() -> AppError {
     AppError::new(
         ErrorCode::UnsupportedEngine,
-        "This operation is unavailable for MySQL.",
+        "This operation is unavailable for this database engine.",
     )
 }
 
@@ -53,72 +67,75 @@ fn driver_error(error: sqlx::Error) -> AppError {
     let (code, message) = match error {
         sqlx::Error::Tls(_) => (
             ErrorCode::TlsError,
-            "MySQL TLS negotiation or certificate verification failed.",
+            "Database TLS negotiation or certificate verification failed.",
         ),
         sqlx::Error::PoolTimedOut => (
             ErrorCode::ConnectionTimeout,
-            "Timed out waiting for a MySQL connection.",
+            "Timed out waiting for a database connection.",
         ),
-        sqlx::Error::PoolClosed => (ErrorCode::ConnectionLost, "The MySQL connection is closed."),
+        sqlx::Error::PoolClosed => (
+            ErrorCode::ConnectionLost,
+            "The database connection is closed.",
+        ),
         sqlx::Error::Io(error) => match error.kind() {
             ErrorKind::ConnectionRefused => (
                 ErrorCode::ConnectionRefused,
-                "MySQL refused the connection.",
+                "The database server refused the connection.",
             ),
             ErrorKind::TimedOut => (
                 ErrorCode::ConnectionTimeout,
-                "The MySQL connection timed out.",
+                "The database connection timed out.",
             ),
             ErrorKind::NotFound | ErrorKind::InvalidInput => (
                 ErrorCode::HostResolutionFailed,
-                "Could not resolve the MySQL host.",
+                "Could not resolve the database host.",
             ),
             _ => (
                 ErrorCode::ConnectionLost,
-                "The MySQL connection was interrupted.",
+                "The database connection was interrupted.",
             ),
         },
         sqlx::Error::Database(_) => match server_code {
             Some(1045 | 1698) => (
                 ErrorCode::AuthenticationFailed,
-                "MySQL rejected the database credentials.",
+                "The database server rejected the database credentials.",
             ),
             Some(1044 | 1049) => (
                 ErrorCode::DatabaseNotFound,
-                "The MySQL database does not exist or the account cannot access it.",
+                "The database does not exist or the account cannot access it.",
             ),
             Some(1146 | 1054) => (
                 ErrorCode::DatabaseObjectNotFound,
-                "A MySQL table or column is unavailable.",
+                "A table or column is unavailable.",
             ),
             Some(1142 | 1143 | 1227) => (
                 ErrorCode::QueryFailed,
-                "The MySQL account does not have permission for this operation.",
+                "The database account does not have permission for this operation.",
             ),
             Some(1792) => (
                 ErrorCode::ReadOnlyConnection,
-                "MySQL rejected a write in a read-only transaction.",
+                "The database server rejected a write in a read-only transaction.",
             ),
-            Some(3024 | 1205) => (
+            Some(3024 | 1205 | 1969) => (
                 ErrorCode::QueryTimeout,
-                "MySQL reported that the statement timed out.",
+                "The database server reported that the statement timed out.",
             ),
             Some(1317) => (
                 ErrorCode::QueryCancelled,
-                "MySQL interrupted the statement.",
+                "The database server interrupted the statement.",
             ),
             _ => (
                 ErrorCode::QueryFailed,
-                "MySQL rejected the statement. Check the SQL and the account's permissions.",
+                "The database server rejected the statement. Check the SQL and the account's permissions.",
             ),
         },
         _ => (
             ErrorCode::QueryFailed,
-            "The MySQL operation could not be completed.",
+            "The database operation could not be completed.",
         ),
     };
     let message = if let Some(number) = server_code {
-        format!("{message} (MySQL error {number})")
+        format!("{message} (server error {number})")
     } else {
         message.to_owned()
     };
@@ -135,20 +152,42 @@ async fn limited<T>(ms: u32, operation: impl Future<Output = AppResult<T>>) -> A
         .map_err(|_| {
             AppError::new(
                 ErrorCode::QueryTimeout,
-                "The MySQL request timed out. Verify the outcome of any writes before retrying.",
+                "The database request timed out. Verify the outcome of any writes before retrying.",
             )
         })?
 }
 
-async fn read_info(connection: &mut MySqlConnection) -> AppResult<ServerInfo> {
+fn validate_server_version(engine: Engine, version: &str) -> AppResult<()> {
+    let version = version.strip_prefix("5.5.5-").unwrap_or(version);
+    let is_mariadb = version
+        .split('-')
+        .any(|part| part.eq_ignore_ascii_case("mariadb"));
+    let supported = match engine {
+        Engine::Mysql => {
+            !is_mariadb && (version.starts_with("8.0.") || version.starts_with("8.4."))
+        }
+        Engine::Mariadb => {
+            is_mariadb && (version.starts_with("10.11.") || version.starts_with("11.4."))
+        }
+        _ => false,
+    };
+    if supported {
+        Ok(())
+    } else {
+        Err(AppError::validation(match engine {
+            Engine::Mariadb => "Use a MariaDB 10.11 or 11.4 server for this profile.",
+            _ => "Use a MySQL 8.0 or 8.4 server for this profile.",
+        }))
+    }
+}
+
+async fn read_info(engine: Engine, connection: &mut MySqlConnection) -> AppResult<ServerInfo> {
     let (server_version, database_name): (String, Option<String>) =
         sqlx::query_as("SELECT VERSION(), DATABASE()")
             .fetch_one(&mut *connection)
             .await
             .map_err(driver_error)?;
-    if !server_version.starts_with("8.0.") && !server_version.starts_with("8.4.") {
-        return Err(AppError::validation("Use a MySQL 8.0 or 8.4 server."));
-    }
+    validate_server_version(engine, &server_version)?;
     let (_, cipher): (String, String) = sqlx::query_as("SHOW SESSION STATUS LIKE 'Ssl_cipher'")
         .fetch_one(connection)
         .await
@@ -165,7 +204,7 @@ async fn read_info(connection: &mut MySqlConnection) -> AppResult<ServerInfo> {
     })
 }
 
-impl MysqlAdapter {
+impl MysqlProtocolAdapter {
     async fn open(
         &self,
         config: &ConnectionConfig,
@@ -222,9 +261,9 @@ impl MysqlAdapter {
                 .await
                 .map_err(driver_error)?;
             let mut client = pool.acquire().await.map_err(driver_error)?;
-            let info = read_info(&mut client).await?;
+            let info = read_info(self.engine, &mut client).await?;
             if read_only {
-                connection::verify_read_only_grants(&mut client).await?;
+                connection::verify_read_only_grants(&mut client, self.engine).await?;
             }
             drop(client);
             Ok((pool, info, start.elapsed().as_millis() as u64))
@@ -233,34 +272,34 @@ impl MysqlAdapter {
         .map_err(|_| {
             AppError::new(
                 ErrorCode::ConnectionTimeout,
-                "The MySQL connection timed out.",
+                "The database connection timed out.",
             )
         })?
     }
 }
 
 #[async_trait]
-impl DatabaseAdapter for MysqlAdapter {
+impl DatabaseAdapter for MysqlProtocolAdapter {
     fn engine(&self) -> Engine {
-        Engine::Mysql
+        self.engine
     }
     fn dialect(&self) -> SqlDialect {
-        SqlDialect::Mysql
+        self.dialect
     }
     fn capabilities(&self) -> EngineCapabilities {
         CAPABILITIES
     }
     fn validate(&self, config: &ConnectionConfig) -> AppResult<()> {
         crate::features::connections::validation::validate_config(config)?;
-        if config.engine != Engine::Mysql
+        if config.engine != self.engine
             || !config.file_path.is_empty()
             || config.username.contains('\0')
         {
             return Err(AppError::validation(
-                "Enter a valid MySQL host and database configuration.",
+                "Enter a valid host and database configuration.",
             ));
         }
-        validate_identifier(&config.database, "MySQL database")
+        validate_identifier(&config.database, "database")
     }
     async fn test(
         &self,
@@ -271,7 +310,7 @@ impl DatabaseAdapter for MysqlAdapter {
         pool.close().await;
         Ok(TestConnectionResult {
             success: true,
-            engine: Engine::Mysql,
+            engine: self.engine,
             server_version: Some(info.server_version),
             database_name: Some(info.database_name),
             connection_latency_ms: latency,
@@ -286,9 +325,16 @@ impl DatabaseAdapter for MysqlAdapter {
         password: &str,
     ) -> AppResult<Arc<dyn DatabaseConnection>> {
         let (pool, info, _) = self.open(config, password).await?;
-        Ok(Arc::new(connection::MysqlSession::new(pool, info, config)))
+        Ok(Arc::new(connection::MysqlSession::new(
+            pool,
+            info,
+            config,
+            self.dialect,
+        )))
     }
 }
 
+#[cfg(test)]
+mod mariadb_tests;
 #[cfg(test)]
 mod tests;

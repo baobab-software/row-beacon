@@ -1,3 +1,4 @@
+import { engines } from "../database/engines";
 import {
   ArrowUp,
   ChartColumn,
@@ -76,8 +77,14 @@ export function AskData({
   onDraft?: (text: string) => void;
   standalone?: boolean;
 }) {
-  const { profiles, sessions, activeId, refresh, showWizard } =
-    useDatabaseWorkspace();
+  const {
+    profiles,
+    sessions,
+    activeId,
+    refresh,
+    showWizard,
+    engineCapabilities,
+  } = useDatabaseWorkspace();
   const [configurations, setConfigurations] = useState<Configuration[]>();
   const [providerId, setProviderId] = useState("");
   const [model, setModel] = useState("");
@@ -123,6 +130,7 @@ export function AskData({
   const generationRef = useRef<string>(undefined);
   const config = configurations?.find((entry) => entry.id === providerId);
   const profile = profiles.find((entry) => entry.id === connectionId);
+  const capabilities = profile && engineCapabilities(profile.config.engine);
   const session = sessions.find((entry) => entry.connectionId === connectionId);
   const sessionId = session?.sessionId;
   const defaultDatabase = session?.databaseName;
@@ -137,7 +145,7 @@ export function AskData({
   const contextLabel = [
     profile?.name,
     connected && database,
-    connected && schema && profile?.config.engine !== "mysql" && schema,
+    connected && schema && capabilities?.supportsSchemas !== false && schema,
   ]
     .filter(Boolean)
     .join(" / ");
@@ -705,10 +713,10 @@ export function AskData({
                   ))}
                 </WorkspaceSelect>
               </Field>
-              {profile?.config.engine === "mysql" ? (
+              {profile && capabilities?.supportsInvestigations === false ? (
                 <p className="self-end text-xs text-workspace-secondary">
-                  MySQL suggestions are for review. Ask Data cannot execute
-                  them.
+                  Ask Data can suggest {engines[profile.config.engine].label}{" "}
+                  SQL for review. Execution is unavailable.
                 </p>
               ) : (
                 <Field label="Schema">

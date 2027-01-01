@@ -21,6 +21,7 @@ import { useDatabaseWorkspace, type WizardRequest } from "../database/context";
 import {
   emptyConfig,
   engines,
+  usesMysqlProtocol,
   environmentOptions,
   environments,
   importConnectionUrl,
@@ -191,7 +192,7 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
         setError(
           operationMessage(
             failure,
-            "Enter a valid PostgreSQL or MySQL connection URL.",
+            "Enter a valid PostgreSQL, MySQL or MariaDB connection URL.",
           ),
         );
       }
@@ -259,7 +260,7 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                 value={url}
                 onChange={(event) => setUrl(event.target.value)}
                 className={fieldControl}
-                placeholder="postgresql://… or mysql://…"
+                placeholder="postgresql://… / mysql://… / mariadb://…"
               />
             </Field>
           ) : step === 0 ? (
@@ -361,13 +362,13 @@ export function ConnectionWizard({ request, close, onSaved }: WizardProps) {
                 </div>
                 <Field label="Database">
                   <input
-                    required={config.engine === "mysql"}
+                    required={usesMysqlProtocol(config.engine)}
                     value={config.database}
                     onChange={(event) =>
                       updateConfig({ database: event.target.value })
                     }
                     placeholder={
-                      config.engine === "mysql"
+                      usesMysqlProtocol(config.engine)
                         ? "Database name"
                         : "Default database"
                     }

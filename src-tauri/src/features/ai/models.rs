@@ -284,7 +284,7 @@ impl Answer {
         }
         match answer.kind {
             ResponseKind::Sql
-                if dialect != SqlDialect::Mysql
+                if dialect == SqlDialect::Postgresql
                     && matches!(
                         task,
                         Task::Ask
@@ -305,8 +305,8 @@ impl Answer {
             ResponseKind::Clarification if answer.sql.is_empty() => {}
             ResponseKind::Answer
                 if answer.sql.is_empty()
-                    && (dialect == SqlDialect::Mysql || !matches!(task, Task::Ask | Task::Sql)) => {
-            }
+                    && (dialect != SqlDialect::Postgresql
+                        || !matches!(task, Task::Ask | Task::Sql)) => {}
             _ => return Err(super::invalid_response()),
         }
         Ok(answer)

@@ -121,7 +121,11 @@ pub async fn ai_generate(
                     .dialect
                     .filter(|dialect| {
                         definition.capabilities.supports_investigations
-                            || *dialect == crate::database::query::SqlDialect::Mysql
+                            || matches!(
+                                dialect,
+                                crate::database::query::SqlDialect::Mysql
+                                    | crate::database::query::SqlDialect::Mariadb
+                            )
                     })
                     .ok_or_else(|| {
                         AppError::validation("Ask Data is unavailable for this database engine.")

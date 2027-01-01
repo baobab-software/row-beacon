@@ -516,6 +516,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mariadb_profile_can_be_edited_and_reconnected_with_saved_credentials() {
+        let Ok(url) = std::env::var("ROWBEACON_MARIADB_URL") else {
+            return;
+        };
+        let parsed = validation::parse_connection_url(&url).unwrap();
+        let (_directory, service, workspace) = service().await;
+        let mut edited = input(parsed.config, parsed.password.unwrap());
+        let saved = service.save(&workspace, edited.clone()).await.unwrap();
+        assert_eq!(saved.config.engine, crate::database::model::Engine::Mariadb);
+        assert!(saved.has_saved_password);
+        let tested = service
+            .test(
+                &workspace,
+                TestConnectionInput {
+                    id: Some(saved.id.clone()),
+                    config: saved.config,
+                    password: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(tested.success);
+        let first = service.connect(&workspace, &saved.id).await.unwrap();
+
+        edited.id = Some(saved.id.clone());
+        edited.name = "MariaDB edited".into();
+        edited.password = None;
+        let updated = service.save(&workspace, edited).await.unwrap();
+        assert_eq!(updated.name, "MariaDB edited");
+        service.disconnect(&workspace, &saved.id).await.unwrap();
+        let second = service.connect(&workspace, &saved.id).await.unwrap();
+        assert_ne!(first.session_id, second.session_id);
+        let connection = service
+            .live_connection(&workspace, &saved.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            connection.dialect(),
+            crate::database::query::SqlDialect::Mariadb
+        );
+        service.disconnect(&workspace, &saved.id).await.unwrap();
+        assert!(
+            service
+                .active_sessions(&workspace)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
     async fn saves_tests_connects_and_disconnects_a_real_database() {
         let Some((config, password)) = target() else {
             eprintln!("skipping: set ROWBEACON_POSTGRES_URL to run PostgreSQL tests");
